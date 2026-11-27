@@ -5,7 +5,7 @@
 import { tr } from '@/lib/i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { Channel } from '@tauri-apps/api/core';
-import type { VaultEntry, VaultFs, VaultStat } from './fs';
+import type { VaultEntry, VaultFs, VaultStat, VaultTextBatchItem } from './fs';
 import type { STImportControls } from './st-import-progress';
 import { createFsMutationError, throwFsMutationError } from './fs-mutation-error';
 
@@ -45,6 +45,39 @@ function safeRelativePath(path: string): string {
   return parts.join('/');
 }
 
+interface RawBatchText {
+  ok?: string;
+  error?: string;
+}
+
+const META_BATCH_CHUNK = 128;
+const TEXT_BATCH_CHUNK = 64;
+const STORY_SKELETON_BATCH_CHUNK = 16;
+
+function mapRawEntry(e: RawEntry): VaultEntry {
+  return {
+    name: e.name,
+    isDir: e.is_dir,
+    isSymlink: e.is_symlink,
+    size: e.size,
+    ...(e.modified_at == null ? {} : { modifiedAt: e.modified_at }),
+  };
+}
+
+function mapRawStat(value: RawStat): VaultStat {
+  return {
+    exists: value.exists,
+    isDir: value.is_dir,
+    ...(value.size === undefined ? {} : { size: value.size }),
+    ...(value.modified_at == null ? {} : { modifiedAt: value.modified_at }),
+  };
+}
+
+function isUnimplementedBatchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('Unimplemented synthetic platform command:') || msg.includes('Command vault_');
+}
+
 /** 以 root 为库根的真实磁盘实现；root 为绝对路径（来自目录选择器） */
 export function createTauriFs(root: string): VaultFs {
   const args = (path: string) => ({ root, path: safeRelativePath(path) });
@@ -56,19 +89,93 @@ export function createTauriFs(root: string): VaultFs {
       throwFsMutationError(error, path);
     }
   };
+  const listSingle = async (dir: string): Promise<VaultEntry[]> => {
+    const entries = await invoke<RawEntry[]>('vault_list_dir', args(dir));
+    return entries.map(mapRawEntry);
+  };
+  const statSingle = async (path: string): Promise<VaultStat> => {
+    const value = await invoke<RawStat>('vault_stat', args(path));
+    return mapRawStat(value);
+  };
+  const readTextSingle = (path: string) => invoke<string>('vault_read_text', args(path));
   return {
     mutationIdentity: `native:${root.replace(/^\\\\\?\\/, '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`,
-    async list(dir): Promise<VaultEntry[]> {
-      const entries = await invoke<RawEntry[]>('vault_list_dir', args(dir));
-      return entries.map((e) => ({
-        name: e.name,
-        isDir: e.is_dir,
-        isSymlink: e.is_symlink,
-        size: e.size,
-        ...(e.modified_at == null ? {} : { modifiedAt: e.modified_at }),
-      }));
+    list: listSingle,
+    async listMany(dirs): Promise<VaultEntry[][]> {
+      if (dirs.length === 0) return [];
+      const safeDirs = dirs.map(safeRelativePath);
+      const out: VaultEntry[][] = [];
+      try {
+        for (let i = 0; i < safeDirs.length; i += META_BATCH_CHUNK) {
+          const chunk = safeDirs.slice(i, i + META_BATCH_CHUNK);
+          const batch = await invoke<RawEntry[][]>('vault_list_dirs_batch', { root, paths: chunk });
+          for (const list of batch) out.push(list.map(mapRawEntry));
+        }
+        return out;
+      } catch (err) {
+        if (isUnimplementedBatchError(err)) return Promise.all(safeDirs.map(listSingle));
+        throw err;
+      }
     },
-    readText: (path) => invoke('vault_read_text', args(path)),
+    readText: readTextSingle,
+    async readTextMany(paths): Promise<VaultTextBatchItem[]> {
+      if (paths.length === 0) return [];
+      const safePaths = paths.map(safeRelativePath);
+      const out: VaultTextBatchItem[] = [];
+      try {
+        for (let i = 0; i < safePaths.length; i += TEXT_BATCH_CHUNK) {
+          const chunk = safePaths.slice(i, i + TEXT_BATCH_CHUNK);
+          const batch = await invoke<RawBatchText[]>('vault_read_texts_batch', { root, paths: chunk });
+          for (let j = 0; j < batch.length; j++) {
+            const item = batch[j];
+            if (typeof item.ok === 'string') {
+              out.push({ ok: item.ok });
+            } else if (item.error === 'STE_BATCH_OVERSIZE') {
+              try {
+                out.push({ ok: await readTextSingle(chunk[j]) });
+              } catch (err) {
+                out.push({ error: err instanceof Error ? err.message : String(err) });
+              }
+            } else {
+              out.push({ error: item.error ?? '读取文件失败' });
+            }
+          }
+        }
+        return out;
+      } catch (err) {
+        if (isUnimplementedBatchError(err)) {
+          return Promise.all(safePaths.map(async (p) => {
+            try { return { ok: await readTextSingle(p) }; }
+            catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+          }));
+        }
+        throw err;
+      }
+    },
+    async readStoryLightMany(paths): Promise<VaultTextBatchItem[]> {
+      if (paths.length === 0) return [];
+      const safePaths = paths.map(safeRelativePath);
+      const out: VaultTextBatchItem[] = [];
+      try {
+        for (let i = 0; i < safePaths.length; i += STORY_SKELETON_BATCH_CHUNK) {
+          const chunk = safePaths.slice(i, i + STORY_SKELETON_BATCH_CHUNK);
+          const batch = await invoke<RawBatchText[]>('vault_read_story_skeletons_batch', { root, paths: chunk });
+          for (const item of batch) {
+            if (typeof item.ok === 'string') out.push({ ok: item.ok });
+            else out.push({ error: item.error ?? '读取故事摘要失败' });
+          }
+        }
+        return out;
+      } catch (err) {
+        if (isUnimplementedBatchError(err)) {
+          return Promise.all(safePaths.map(async (p) => {
+            try { return { ok: await readTextSingle(p) }; }
+            catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+          }));
+        }
+        throw err;
+      }
+    },
     writeText: (path, content) => invoke('vault_write_text', { ...args(path), content }),
     readBinary: (path) => invoke('vault_read_binary', args(path)),
     fingerprint: (path) => invoke('vault_fingerprint', args(path)),
@@ -79,10 +186,22 @@ export function createTauriFs(root: string): VaultFs {
     removeEmptyDir: (path) => invoke('vault_remove_empty_dir', args(path)),
     rename: (from, to) => invoke('vault_rename', { root, from: safeRelativePath(from), to: safeRelativePath(to) }),
     mkdir: (path) => invoke('vault_mkdir', args(path)),
-    async stat(path): Promise<VaultStat> {
-      const value = await invoke<RawStat>('vault_stat', args(path));
-      return { exists: value.exists, isDir: value.is_dir, ...(value.size === undefined ? {} : { size: value.size }),
-        ...(value.modified_at == null ? {} : { modifiedAt: value.modified_at }) };
+    stat: statSingle,
+    async statMany(paths): Promise<VaultStat[]> {
+      if (paths.length === 0) return [];
+      const safePaths = paths.map(safeRelativePath);
+      const out: VaultStat[] = [];
+      try {
+        for (let i = 0; i < safePaths.length; i += META_BATCH_CHUNK) {
+          const chunk = safePaths.slice(i, i + META_BATCH_CHUNK);
+          const batch = await invoke<RawStat[]>('vault_stats_batch', { root, paths: chunk });
+          for (const item of batch) out.push(mapRawStat(item));
+        }
+        return out;
+      } catch (err) {
+        if (isUnimplementedBatchError(err)) return Promise.all(safePaths.map(statSingle));
+        throw err;
+      }
     },
   };
 }

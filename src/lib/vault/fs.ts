@@ -25,12 +25,20 @@ export interface VaultStat {
   modifiedAt?: number;
 }
 
+export type VaultTextBatchItem = { ok: string } | { error: string };
+
 export interface VaultFs {
   /** Stable identity shared by wrappers/handles for in-process mutation coordination. */
   mutationIdentity?: object | string;
   /** 列目录（目录优先、按名排序）；目录不存在返回 []，不抛错 */
   list(dir: string): Promise<VaultEntry[]>;
+  /** 客户端批量列目录（单次解析库根并减少跨进程 IPC 往返）；未实现时自动回退并发单调 */
+  listMany?(dirs: string[]): Promise<VaultEntry[][]>;
   readText(path: string): Promise<string>;
+  /** 客户端批量读文本（含体积上限自动回退单读）；未实现时自动回退并发单调 */
+  readTextMany?(paths: string[]): Promise<VaultTextBatchItem[]>;
+  /** 客户端冷启动批量读取剥离大段聊天正文后的故事骨架 JSON（仅供列表摘要投影使用，绝不用于完整读取） */
+  readStoryLightMany?(paths: string[]): Promise<VaultTextBatchItem[]>;
   writeText(path: string, content: string): Promise<void>;
   /** 返回 base64（无前缀） */
   readBinary(path: string): Promise<string>;
@@ -55,6 +63,8 @@ export interface VaultFs {
   rename(from: string, to: string): Promise<void>;
   mkdir(path: string): Promise<void>;
   stat(path: string): Promise<VaultStat>;
+  /** 客户端批量查文件元信息；未实现时自动回退并发单调 */
+  statMany?(paths: string[]): Promise<VaultStat[]>;
 }
 
 /** 规整相对路径：统一 '/'、去首尾斜杠与空段 */

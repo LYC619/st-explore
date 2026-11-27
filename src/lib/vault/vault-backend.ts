@@ -30,7 +30,7 @@ import type { RegexCollectionItem } from '@/types/regex';
 import { getPresetPresentation } from '@/lib/preset-presentation';
 import { parsePreset, exportPreset } from '@/lib/preset-parser';
 import { serializeChatJsonl } from '@/lib/adapters/st/chat-jsonl';
-import type { VaultFs } from './fs';
+import type { VaultEntry, VaultFs, VaultStat } from './fs';
 import { joinPath, parentDir, baseName } from './fs';
 import { safeName, ensureUnique } from './naming';
 import { serializeFrontmatter, parseFrontmatter } from './frontmatter';
@@ -234,13 +234,46 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
     }
   }
 
-  async function readRecordCached(store: VaultStore, id: string, path: string, light = false): Promise<BaseRecord | null> {
+  async function batchList(dirs: string[]): Promise<VaultEntry[][]> {
+    if (dirs.length === 0) return [];
+    if (fs.listMany) return fs.listMany(dirs);
+    return mapLimit(dirs, IO_LIMIT, (dir) => fs.list(dir));
+  }
+
+  async function batchStat(paths: string[]): Promise<VaultStat[]> {
+    if (paths.length === 0) return [];
+    if (fs.statMany) return fs.statMany(paths);
+    return mapLimit(paths, IO_LIMIT, (p) => fs.stat(p));
+  }
+
+  async function batchReadText(paths: string[]): Promise<Array<{ ok: string } | { error: string }>> {
+    if (paths.length === 0) return [];
+    if (fs.readTextMany) return fs.readTextMany(paths);
+    return mapLimit(paths, IO_LIMIT, async (p) => {
+      try { return { ok: await fs.readText(p) }; }
+      catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
+    });
+  }
+
+  interface PrecheckedMeta {
+    skipCleanPortraitCheck?: boolean;
+    storyStat?: VaultStat;
+    presetStat?: VaultStat;
+  }
+
+  async function readRecordCached(
+    store: VaultStore,
+    id: string,
+    path: string,
+    light = false,
+    prechecked?: PrecheckedMeta,
+  ): Promise<BaseRecord | null> {
     // Only these stores have projections. Other listLight calls still return
     // full payloads and must share the bounded pool instead of bypassing its cap.
     light = light && (store === 'characters' || store === 'archiveStories' || store === 'worldbooks' || store === 'presets' || store === 'regexes');
-    if (store === 'characters') await recoverCharacter(id, path);
+    if (store === 'characters' && !prechecked?.skipCleanPortraitCheck) await recoverCharacter(id, path);
     if (store === 'archiveStories') {
-      const stat = await fs.stat(joinPath(path, FILE_STORY));
+      const stat = prechecked?.storyStat ?? await fs.stat(joinPath(path, FILE_STORY));
       if (!stat.exists) { invalidate(store, id, false); return null; }
       const stamp = fileStamp(stat);
       if (stamp) {
@@ -248,7 +281,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
         storyStamps.set(id, stamp);
       }
     }
-    if (store === 'presets' && !(await fs.stat(path)).exists) {
+    if (store === 'presets' && !(prechecked?.presetStat ? prechecked.presetStat.exists : (await fs.stat(path)).exists)) {
       if (of(store).get(id) === path) { of(store).delete(id); invalidate(store, id, false); }
       return null;
     }
@@ -341,9 +374,20 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
     const entries = (await fs.list(dir)).filter(entry => !entry.isSymlink);
     if (store === 'presets') for (const entry of entries) if (entry.isDir) await scanSteJsonDir(joinPath(dir, entry.name), store, depth + 1, m, cache);
     const files = entries.filter((e) => !e.isDir && e.name.endsWith('.json'));
-    await mapLimit(files, IO_LIMIT, async (e) => {
-      const path = joinPath(dir, e.name);
-      const rec = await readJson(path);
+    const paths = files.map((e) => joinPath(dir, e.name));
+    const rawItems = fs.readTextMany ? await batchReadText(paths) : null;
+    await mapLimit(paths.map((path, idx) => ({ path, rawItem: rawItems ? rawItems[idx] : null })), IO_LIMIT, async ({ path, rawItem }) => {
+      let rec: Record<string, unknown> | null = null;
+      if (rawItem) {
+        if ('ok' in rawItem) {
+          try { rec = JSON.parse(rawItem.ok) as Record<string, unknown>; }
+          catch (err) { warnSkip(path, err); }
+        } else {
+          warnSkip(path, new Error(rawItem.error));
+        }
+      } else {
+        rec = await readJson(path);
+      }
       const ste = rec?.__ste as Record<string, unknown> | undefined;
       // 无 __ste = 用户自己放进来的 ST 文件，不认领（也永不删改）
       if (ste && typeof ste.id === 'string') {
@@ -374,38 +418,90 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
       indexReady = null;
       throw error;
     }
-    // 1. 角色：角色/*/档案.json
+    // 1. 角色：角色/*/档案.json（同步预热 lightCache，避免首屏紧接着二次重读全部档案.json）
     const chars = of('characters');
-    await mapLimit((await fs.list(DIR_CHAR)).filter((e) => e.isDir), IO_LIMIT, async (e) => {
-      const dir = joinPath(DIR_CHAR, e.name);
-      const profilePath = joinPath(dir, FILE_PROFILE);
-      let rec: Record<string, unknown> | null = null;
-      let readError: unknown;
-      try {
-        if ((await fs.stat(profilePath)).exists) rec = JSON.parse(await fs.readText(profilePath));
-      } catch (error) {
-        readError = error;
+    const charLight = lightCache.get('characters')!;
+    const charDirs = (await fs.list(DIR_CHAR)).filter((e) => e.isDir).map((e) => joinPath(DIR_CHAR, e.name));
+    if (fs.statMany && fs.readTextMany && charDirs.length > 0) {
+      const profilePaths = charDirs.map((dir) => joinPath(dir, FILE_PROFILE));
+      const profileStats = await batchStat(profilePaths);
+      const existingIndices: number[] = [];
+      const existingPaths: string[] = [];
+      for (let i = 0; i < charDirs.length; i++) {
+        if (profileStats[i]?.exists) {
+          existingIndices.push(i);
+          existingPaths.push(profilePaths[i]);
+        }
       }
-      if (rec && typeof rec.id === 'string') {
-        chars.set(rec.id, dir);
-        return;
+      const profileTexts = await batchReadText(existingPaths);
+      const textByIndex = new Map<number, { ok: string } | { error: string }>();
+      for (let k = 0; k < existingIndices.length; k++) textByIndex.set(existingIndices[k], profileTexts[k]);
+
+      const missingOrCorruptDirs: Array<{ dir: string; profilePath: string; readError?: unknown }> = [];
+      for (let i = 0; i < charDirs.length; i++) {
+        const dir = charDirs[i];
+        const profilePath = profilePaths[i];
+        let rec: Record<string, unknown> | null = null;
+        let readError: unknown;
+        const item = textByIndex.get(i);
+        if (item) {
+          if ('ok' in item) {
+            try { rec = JSON.parse(item.ok) as Record<string, unknown>; }
+            catch (error) { readError = error; }
+          } else {
+            readError = new Error(item.error);
+          }
+        }
+        if (rec && typeof rec.id === 'string') {
+          chars.set(rec.id, dir);
+          charLight.set(rec.id, rec as unknown as BaseRecord);
+        } else {
+          missingOrCorruptDirs.push({ dir, profilePath, readError });
+        }
       }
-      const journals = await fs.list(joinPath(dir, '.ste-control', 'portrait-journal'));
-      if (journals.some(entry => !entry.isDir && entry.name.endsWith('.json'))) {
-        throw Object.assign(new Error(`角色档案缺失或无效，需要恢复：${profilePath}`), {
-          code: 'portrait-recovery-required', path: profilePath,
-        });
+      if (missingOrCorruptDirs.length > 0) {
+        const journalLists = await batchList(missingOrCorruptDirs.map((m) => joinPath(m.dir, '.ste-control', 'portrait-journal')));
+        for (let i = 0; i < missingOrCorruptDirs.length; i++) {
+          const { profilePath, readError } = missingOrCorruptDirs[i];
+          if (journalLists[i]?.some((entry) => !entry.isDir && entry.name.endsWith('.json'))) {
+            throw Object.assign(new Error(`角色档案缺失或无效，需要恢复：${profilePath}`), {
+              code: 'portrait-recovery-required', path: profilePath,
+            });
+          }
+          if (readError) warnSkip(profilePath, readError);
+        }
       }
-      if (readError) warnSkip(profilePath, readError);
-    });
+    } else {
+      await mapLimit(charDirs, IO_LIMIT, async (dir) => {
+        const profilePath = joinPath(dir, FILE_PROFILE);
+        let rec: Record<string, unknown> | null = null;
+        let readError: unknown;
+        try {
+          if ((await fs.stat(profilePath)).exists) rec = JSON.parse(await fs.readText(profilePath));
+        } catch (error) {
+          readError = error;
+        }
+        if (rec && typeof rec.id === 'string') {
+          chars.set(rec.id, dir);
+          charLight.set(rec.id, rec as unknown as BaseRecord);
+          return;
+        }
+        const journals = await fs.list(joinPath(dir, '.ste-control', 'portrait-journal'));
+        if (journals.some(entry => !entry.isDir && entry.name.endsWith('.json'))) {
+          throw Object.assign(new Error(`角色档案缺失或无效，需要恢复：${profilePath}`), {
+            code: 'portrait-recovery-required', path: profilePath,
+          });
+        }
+        if (readError) warnSkip(profilePath, readError);
+      });
+    }
     // 2. 故事候选目录：角色/*/故事/* + 临时/*（除保留目录）
     const storyDirs: string[] = [];
-    const charDirLists = await mapLimit([...chars.values()], IO_LIMIT, async (dir) => ({
-      dir,
-      entries: await fs.list(joinPath(dir, DIR_STORIES)),
-    }));
-    for (const { dir, entries } of charDirLists) {
-      for (const e of entries) {
+    const indexedCharDirs = [...chars.values()];
+    const charStoryLists = await batchList(indexedCharDirs.map((dir) => joinPath(dir, DIR_STORIES)));
+    for (let i = 0; i < indexedCharDirs.length; i++) {
+      const dir = indexedCharDirs[i];
+      for (const e of charStoryLists[i] ?? []) {
         if (e.isDir) storyDirs.push(joinPath(dir, DIR_STORIES, e.name));
       }
     }
@@ -415,38 +511,102 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
     const storyIdx = of('archiveStories');
     const summaries = new StorySummaryIndex(fs);
     await summaries.load();
-    await mapLimit(storyDirs, IO_LIMIT, async (dir) => {
-      const path = joinPath(dir, FILE_STORY);
-      const stat = await fs.stat(path);
-      if (!stat.exists) return;
-      const stamp = fileStamp(stat);
-      const cached = summaries.get(path, stamp);
-      const rec = cached ?? await readJson(path);
-      if (rec && typeof rec.id === 'string') {
-        storyIdx.set(rec.id, dir);
-        if (stamp) storyStamps.set(rec.id, stamp);
-        // The scan already paid for parsing the body. Retain only its projection;
-        // full reads still go to disk when explicitly requested.
-        try {
-          const summary = cached ?? stripStoryBody(rec as unknown as BaseRecord)!;
-          lightCache.get('archiveStories')!.set(rec.id, summary);
-          if (!cached && stamp && fileStamp(await fs.stat(path)) === stamp) summaries.retain(path, stamp, summary);
-        }
-        catch (error) {
-          // A malformed optional field must not make an otherwise readable JSON
-          // record disappear or block every other store's index.
-          warnSkip(joinPath(dir, FILE_STORY), error);
+    const preStats = fs.statMany ? await batchStat(storyDirs.map((dir) => joinPath(dir, FILE_STORY))) : null;
+    if (fs.readStoryLightMany && preStats) {
+      const uncachedIndices: number[] = [];
+      const uncachedPaths: string[] = [];
+      const cachedEntries = new Map<number, { stamp?: string; summary: BaseRecord }>();
+      for (let i = 0; i < storyDirs.length; i++) {
+        const stat = preStats[i];
+        if (!stat?.exists) continue;
+        const path = joinPath(storyDirs[i], FILE_STORY);
+        const stamp = fileStamp(stat);
+        const cached = summaries.get(path, stamp);
+        if (cached) {
+          cachedEntries.set(i, { stamp, summary: cached });
+        } else {
+          uncachedIndices.push(i);
+          uncachedPaths.push(path);
         }
       }
-    });
+      for (const [i, { stamp, summary }] of cachedEntries) {
+        if (typeof summary.id === 'string') {
+          storyIdx.set(summary.id, storyDirs[i]);
+          if (stamp) storyStamps.set(summary.id, stamp);
+          lightCache.get('archiveStories')!.set(summary.id, summary);
+        }
+      }
+      if (uncachedPaths.length > 0) {
+        const CHUNK = 16;
+        for (let offset = 0; offset < uncachedPaths.length; offset += CHUNK) {
+          const slicePaths = uncachedPaths.slice(offset, offset + CHUNK);
+          const sliceIdx = uncachedIndices.slice(offset, offset + CHUNK);
+          const slimResults = await fs.readStoryLightMany(slicePaths);
+          const verifyStats = await batchStat(slicePaths);
+          for (let k = 0; k < slicePaths.length; k++) {
+            const dir = storyDirs[sliceIdx[k]];
+            const path = slicePaths[k];
+            const initialStamp = fileStamp(preStats[sliceIdx[k]]);
+            const resItem = slimResults[k];
+            if (!resItem || 'error' in resItem) {
+              if (resItem) warnSkip(path, new Error(resItem.error));
+              continue;
+            }
+            let rec: Record<string, unknown> | null = null;
+            try { rec = JSON.parse(resItem.ok) as Record<string, unknown>; }
+            catch (err) { warnSkip(path, err); continue; }
+            if (rec && typeof rec.id === 'string') {
+              storyIdx.set(rec.id, dir);
+              if (initialStamp) storyStamps.set(rec.id, initialStamp);
+              try {
+                const summary = stripStoryBody(rec as unknown as BaseRecord)!;
+                lightCache.get('archiveStories')!.set(rec.id, summary);
+                if (initialStamp && fileStamp(verifyStats[k]) === initialStamp) {
+                  summaries.retain(path, initialStamp, summary);
+                }
+              } catch (error) {
+                warnSkip(path, error);
+              }
+            }
+          }
+        }
+      }
+    } else {
+      await mapLimit(storyDirs.map((dir, i) => ({ dir, preStat: preStats ? preStats[i] : undefined })), IO_LIMIT, async ({ dir, preStat }) => {
+        const path = joinPath(dir, FILE_STORY);
+        const stat = preStat ?? await fs.stat(path);
+        if (!stat.exists) return;
+        const stamp = fileStamp(stat);
+        const cached = summaries.get(path, stamp);
+        const rec = cached ?? await readJson(path);
+        if (rec && typeof rec.id === 'string') {
+          storyIdx.set(rec.id, dir);
+          if (stamp) storyStamps.set(rec.id, stamp);
+          // The scan already paid for parsing the body. Retain only its projection;
+          // full reads still go to disk when explicitly requested.
+          try {
+            const summary = cached ?? stripStoryBody(rec as unknown as BaseRecord)!;
+            lightCache.get('archiveStories')!.set(rec.id, summary);
+            if (!cached && stamp && fileStamp(await fs.stat(path)) === stamp) summaries.retain(path, stamp, summary);
+          }
+          catch (error) {
+            // A malformed optional field must not make an otherwise readable JSON
+            // record disappear or block every other store's index.
+            warnSkip(joinPath(dir, FILE_STORY), error);
+          }
+        }
+      });
+    }
     await summaries.save();
     // 3. 记录文件（总结 md + 故事树 json）：全部故事候选目录 + 临时/记录
     //    故事被删后遗留在原文件夹里的记录也要扫到，所以扫候选目录而非仅已索引的故事目录
     const summaryLabels = ALL_SUMMARY_FILE_PREFIXES;
     const identities = new StorySummaryIndex(fs, '.ste-control/index/record-identities-v2.json');
     await identities.load();
-    await mapLimit([...storyDirs, DIR_TEMP_RECORDS], IO_LIMIT, async (dir) => {
-      for (const e of await fs.list(dir)) {
+    const recordDirs = [...storyDirs, DIR_TEMP_RECORDS];
+    const preRecordListings = fs.listMany ? await batchList(recordDirs) : null;
+    await mapLimit(recordDirs.map((dir, i) => ({ dir, preEntries: preRecordListings ? preRecordListings[i] : undefined })), IO_LIMIT, async ({ dir, preEntries }) => {
+      for (const e of preEntries ?? await fs.list(dir)) {
         if (e.isDir || e.isSymlink) continue;
         const path = joinPath(dir, e.name);
         const store = e.name.endsWith('.md') && summaryLabels.some((l) => e.name.startsWith(l + '·')) ? 'summaries'
@@ -860,9 +1020,25 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
   function buildRepo(store: VaultStore): Repo<BaseRecord> {
     const listWith = async (light: boolean) => {
       await ensureIndex();
+      const entries = [...of(store).entries()];
+      let precheckedList: PrecheckedMeta[] | null = null;
+      if (entries.length > 0) {
+        if (store === 'characters' && fs.listMany) {
+          const journalLists = await batchList(entries.map(([, dir]) => joinPath(dir, '.ste-control', 'portrait-journal')));
+          precheckedList = journalLists.map((list) => ({
+            skipCleanPortraitCheck: !list.some((e) => !e.isDir && e.name.endsWith('.json')),
+          }));
+        } else if (store === 'archiveStories' && fs.statMany) {
+          const storyStats = await batchStat(entries.map(([, dir]) => joinPath(dir, FILE_STORY)));
+          precheckedList = storyStats.map((storyStat) => ({ storyStat }));
+        } else if (store === 'presets' && fs.statMany) {
+          const presetStats = await batchStat(entries.map(([, path]) => path));
+          precheckedList = presetStats.map((presetStat) => ({ presetStat }));
+        }
+      }
       // 并行读 + 缓存命中直接返回；坏文件已在 readRecord 里 warn + null
-      const recs = await mapLimit([...of(store).entries()], IO_LIMIT, ([id, path]) =>
-        readRecordCached(store, id, path, light),
+      const recs = await mapLimit(entries.map(([id, path], idx) => ({ id, path, prechecked: precheckedList ? precheckedList[idx] : undefined })), IO_LIMIT, ({ id, path, prechecked }) =>
+        readRecordCached(store, id, path, light, prechecked),
       );
       return recs
         .filter((r): r is BaseRecord => r !== null)

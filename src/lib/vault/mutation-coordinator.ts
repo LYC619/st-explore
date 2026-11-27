@@ -31,10 +31,16 @@ export function mutationCoordinator(fs: VaultFs): Coordinator {
 }
 
 /** Maintenance uses the same lock and invalidates backend indexes after disk moves. */
-export function withVaultMutation<T>(fs: VaultFs, task: () => Promise<T>): Promise<T> {
+export function withVaultMutation<T>(
+  fs: VaultFs,
+  task: () => Promise<T>,
+  options?: { invalidateIndex?: boolean },
+): Promise<T> {
   const state = mutationCoordinator(fs);
   return state.queue.enqueue('records', async () => {
     try { return await task(); }
-    finally { state.revision++; }
+    finally {
+      if (options?.invalidateIndex !== false) state.revision++;
+    }
   });
 }

@@ -18,6 +18,9 @@ export function VaultRecycleMaintenance() {
       if (!active || busy || getVaultEpoch() !== epoch) return;
       busy = true;
       try {
+        // Let initial index build settle first so background expiry checks never compete with cold-start UI reads.
+        await vault.repo('characters').listLight().catch(() => {});
+        if (!active || getVaultEpoch() !== epoch) return;
         const result = await recycleExpiredFiles(vault);
         if (active && getVaultEpoch() === epoch && result.failed.length && !reported) {
           reported = true;

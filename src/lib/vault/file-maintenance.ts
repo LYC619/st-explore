@@ -134,7 +134,31 @@ function storyRecoveryPath(path: string): string | undefined {
   return /^\.ste-control\/roleplay\/[^/]+\/(?:inheritance\.json|(?:memory-journal|memory-updates|maintenance|turns)\/[^/]+\.json)$/.test(relative) ? relative : undefined;
 }
 
-function ownedPaths(item: DiskRecord, files: Map<string, VaultEntry>): Set<string> {
+interface StoryFileIndex {
+  runtimeByStoryDir: Map<string, string[]>;
+  writebackByStoryId: Map<string, string[]>;
+}
+
+function buildStoryFileIndex(files: Map<string, VaultEntry>): StoryFileIndex {
+  const runtimeByStoryDir = new Map<string, string[]>();
+  const writebackByStoryId = new Map<string, string[]>();
+  for (const path of files.keys()) {
+    const wb = /^\.ste\/写回备份\/([^/]+)\/[^/]+\.jsonl$/.exec(path);
+    if (wb) {
+      const list = writebackByStoryId.get(wb[1]);
+      if (list) list.push(path); else writebackByStoryId.set(wb[1], [path]);
+      continue;
+    }
+    const storyMatch = /^(角色\/[^/]+\/故事\/[^/]+|临时\/(?!记录\/|卡片\/)[^/]+)\/(\.ste-(?:runtime|control)\/.+)$/.exec(path);
+    if (storyMatch) {
+      const list = runtimeByStoryDir.get(storyMatch[1]);
+      if (list) list.push(path); else runtimeByStoryDir.set(storyMatch[1], [path]);
+    }
+  }
+  return { runtimeByStoryDir, writebackByStoryId };
+}
+
+function ownedPaths(item: DiskRecord, files: Map<string, VaultEntry>, storyIndex?: StoryFileIndex): Set<string> {
   const paths = new Set([item.path]);
   const dir = parentDir(item.path);
   if (item.store === 'characters') {
@@ -156,9 +180,18 @@ function ownedPaths(item: DiskRecord, files: Map<string, VaultEntry>): Set<strin
       const stem = ensureUnique('分支·' + safeName(branch.name, '未命名分支'), stems);
       stems.push(stem); paths.add(`${dir}/${stem}.jsonl`);
     }
-    for (const path of files.keys()) {
-      if (path.startsWith(dir + '/') && runtimeOwned(path.slice(dir.length + 1), story)) paths.add(path);
-      if (path.startsWith(`.ste/写回备份/${story.id}/`) && path.endsWith('.jsonl')) paths.add(path);
+    if (storyIndex) {
+      for (const path of storyIndex.runtimeByStoryDir.get(dir) ?? []) {
+        if (runtimeOwned(path.slice(dir.length + 1), story)) paths.add(path);
+      }
+      for (const path of storyIndex.writebackByStoryId.get(story.id) ?? []) {
+        paths.add(path);
+      }
+    } else {
+      for (const path of files.keys()) {
+        if (path.startsWith(dir + '/') && runtimeOwned(path.slice(dir.length + 1), story)) paths.add(path);
+        if (path.startsWith(`.ste/写回备份/${story.id}/`) && path.endsWith('.jsonl')) paths.add(path);
+      }
     }
   } else if (item.store === 'cards') paths.add(item.path.replace(/\.json$/, '.png'));
   return new Set([...paths].filter(path => files.has(path)));
@@ -252,36 +285,106 @@ async function readFacts(fs: VaultFs, path: string, entry: VaultEntry): Promise<
   return { kind: 'none' };
 }
 
+const SCAN_IO_LIMIT = 8;
+
+async function mapScanLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i], i);
+    }),
+  );
+  return out;
+}
+
 async function inventory(fs: VaultFs, ignoredJournal?: string, includeRetained = true): Promise<Inventory> {
   const result: Inventory = { files: new Map(), directories: new Set(), records: [], errors: [], known: new Set(), references: new Map() };
   let visited = 0;
-  async function walk(dir: string, depth: number) {
-    if (depth > 40 || ++visited > 100000) { result.errors.push('目录过深或文件过多，扫描未完成'); return; }
-    let entries: VaultEntry[];
-    try { entries = await fs.list(dir); } catch (error) { result.errors.push(`${dir}: ${errorText(error)}`); return; }
-    for (const entry of entries) {
-      if (!safeExistingSegment(entry.name) || entry.isSymlink) { result.errors.push(`${joinPath(dir, entry.name)}: 已跳过链接或非法路径`); continue; }
-      const path = joinPath(dir, entry.name);
-      if (!includeRetained && path === RETAINED) continue;
-      if (entry.isDir) { result.directories.add(path); await walk(path, depth + 1); }
-      else result.files.set(path, entry);
+  let abortedByLimit = false;
+  let currentLevel: Array<{ dir: string; depth: number }> = [{ dir: '', depth: 0 }];
+
+  while (currentLevel.length > 0 && !abortedByLimit) {
+    const validBatch: Array<{ dir: string; depth: number }> = [];
+    for (const node of currentLevel) {
+      if (node.depth > 40 || ++visited > 100000) {
+        result.errors.push('目录过深或文件过多，扫描未完成');
+        abortedByLimit = true;
+        break;
+      }
+      validBatch.push(node);
     }
+    if (abortedByLimit || validBatch.length === 0) break;
+
+    let listedBatch: Array<{ entries?: VaultEntry[]; error?: unknown }>;
+    if (fs.listMany && validBatch.length > 1) {
+      try {
+        const lists = await fs.listMany(validBatch.map((n) => n.dir));
+        listedBatch = lists.map((entries) => ({ entries }));
+      } catch {
+        listedBatch = await mapScanLimit(validBatch, SCAN_IO_LIMIT, async (n) => {
+          try { return { entries: await fs.list(n.dir) }; }
+          catch (error) { return { error }; }
+        });
+      }
+    } else {
+      listedBatch = await mapScanLimit(validBatch, SCAN_IO_LIMIT, async (n) => {
+        try { return { entries: await fs.list(n.dir) }; }
+        catch (error) { return { error }; }
+      });
+    }
+
+    const nextLevel: Array<{ dir: string; depth: number }> = [];
+    for (let i = 0; i < validBatch.length; i++) {
+      const { dir, depth } = validBatch[i];
+      const outcome = listedBatch[i];
+      if (outcome.error !== undefined || !outcome.entries) {
+        result.errors.push(`${dir}: ${errorText(outcome.error)}`);
+        continue;
+      }
+      for (const entry of outcome.entries) {
+        if (!safeExistingSegment(entry.name) || entry.isSymlink) {
+          result.errors.push(`${joinPath(dir, entry.name)}: 已跳过链接或非法路径`);
+          continue;
+        }
+        const path = joinPath(dir, entry.name);
+        if (!includeRetained && path === RETAINED) continue;
+        if (entry.isDir) {
+          result.directories.add(path);
+          nextLevel.push({ dir: path, depth: depth + 1 });
+        } else {
+          result.files.set(path, entry);
+        }
+      }
+    }
+    currentLevel = nextLevel;
   }
-  await walk('', 0);
+
   let cache = factCache.get(fs);
   if (!cache) { cache = new Map(); factCache.set(fs, cache); }
   for (const path of cache.keys()) if (!result.files.has(path)) cache.delete(path);
   const facts = new Map<string, FileFacts>();
+  const uncachedFactTargets: Array<{ path: string; entry: VaultEntry; stamp?: string }> = [];
   for (const [path, entry] of result.files) {
     if (!/^世界素材\/[a-f0-9]{64}\.json$|^世界\/[a-f0-9-]{36}\/\d{6}\.json$/.test(path) && !recordStore(path) && !storyRecoveryPath(path)) continue;
     const stamp = Number.isFinite(entry.modifiedAt) ? `${entry.size}:${entry.modifiedAt}` : undefined;
     const hit = cache.get(path);
-    let fact = stamp && hit?.stamp === stamp ? hit.facts : undefined;
-    if (!fact) {
-      fact = await readFacts(fs, path, entry);
-      if (stamp) cache.set(path, { stamp, facts: fact }); else cache.delete(path);
+    const fact = stamp && hit?.stamp === stamp ? hit.facts : undefined;
+    if (fact) {
+      facts.set(path, fact);
+    } else {
+      uncachedFactTargets.push({ path, entry, stamp });
     }
-    facts.set(path, fact);
+  }
+  if (uncachedFactTargets.length > 0) {
+    const computed = await mapScanLimit(uncachedFactTargets, SCAN_IO_LIMIT, async ({ path, entry, stamp }) => {
+      const fact = await readFacts(fs, path, entry);
+      return { path, stamp, fact };
+    });
+    for (const { path, stamp, fact } of computed) {
+      if (stamp) cache.set(path, { stamp, facts: fact }); else cache.delete(path);
+      facts.set(path, fact);
+    }
   }
   const filesByHash = new Map<number, string[]>();
   for (const path of result.files.keys()) {
@@ -302,9 +405,10 @@ async function inventory(fs: VaultFs, ignoredJournal?: string, includeRetained =
     result.records.push(fact.item);
     for (const hash of fact.references) for (const file of filesByHash.get(hash) ?? []) addOwner(file, fact.item);
   }
+  const storyIndex = buildStoryFileIndex(result.files);
   for (const item of result.records) {
     try {
-      for (const path of ownedPaths(item, result.files)) { result.known.add(path); addOwner(path, item); }
+      for (const path of ownedPaths(item, result.files, storyIndex)) { result.known.add(path); addOwner(path, item); }
     } catch (error) { result.errors.push(`${item.path}: ${errorText(error)}`); }
   }
   // Journals can refer to files absent from the latest record; unresolved ones block cleanup.
@@ -732,8 +836,17 @@ export async function scanVaultFiles(vault: VaultBackend): Promise<FileMaintenan
     }
     entries.push({ path, size: entry.size, version, category, reason, selectable: category !== 'unknown', recycleAfter: retained.get(path)?.recycleAfter });
   }
+  const nonEmptyDirs = new Set<string>();
+  for (const path of disk.files.keys()) {
+    const parent = parentDir(path);
+    if (parent) nonEmptyDirs.add(parent);
+  }
   for (const path of disk.directories) {
-    if (![...disk.files.keys(), ...disk.directories].some(child => parentDir(child) === path)) {
+    const parent = parentDir(path);
+    if (parent) nonEmptyDirs.add(parent);
+  }
+  for (const path of disk.directories) {
+    if (!nonEmptyDirs.has(path)) {
       entries.push({ path, size: 0, version: '', category: 'empty-directory', reason: '目录为空，清理前将再次检查', selectable: true });
     }
   }
@@ -843,13 +956,23 @@ export async function recycleExpiredFiles(vault: VaultBackend, now = Date.now())
   }
   check();
   if (!due) return result;
+  // Run the read-only inventory outside the exclusive 'records' writer queue so character/story
+  // listing on Home/ChatHub/Library is never blocked behind background recycling.
+  const revBefore = mutationCoordinator(fs).revision;
+  const scan = await scanVaultFiles(vault);
+  check();
+  if (!scan.complete) return result;
+  const expired = scan.entries.filter(
+    entry => entry.selectable && entry.category === 'retained' && entry.recycleAfter !== undefined && entry.recycleAfter <= now,
+  );
+  if (expired.length === 0) return result;
   return withVaultMutation(fs, async () => {
     check();
-    const scan = await scanVaultFiles(vault);
+    // Only re-scan if a record mutation occurred while our unlocked scan was running.
+    const fresh = mutationCoordinator(fs).revision === revBefore ? scan : await scanVaultFiles(vault);
     check();
-    if (!scan.complete) return result;
-    const expired = scan.entries.filter(entry => entry.selectable && entry.category === 'retained' && entry.recycleAfter !== undefined && entry.recycleAfter <= now);
-    const res = await cleanupFiles(scan, expired.map(entry => entry.path), now, scan);
+    if (!fresh.complete) return result;
+    const res = await cleanupFiles(scan, expired.map(entry => entry.path), now, fresh);
     const ops = new Set(
       res.removed
         .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
@@ -857,7 +980,7 @@ export async function recycleExpiredFiles(vault: VaultBackend, now = Date.now())
     );
     await tidyEmptyRetainedOperations(fs, ops);
     return res;
-  });
+  }, { invalidateIndex: false });
 }
 
 interface RecordMove {

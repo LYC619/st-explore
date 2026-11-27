@@ -901,6 +901,109 @@ async fn run_blocking_cmd<T: Send + 'static>(
     .await
 }
 
+const MAX_VAULT_BATCH_PATHS: usize = 256;
+const MAX_VAULT_BATCH_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Serialize, Debug, PartialEq)]
+struct BatchTextResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ok: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn list_dirs_batch_impl(
+    roots: &AuthorizedRoots,
+    root: &str,
+    paths: &[String],
+) -> Result<Vec<Vec<DirEntryInfo>>, String> {
+    if paths.len() > MAX_VAULT_BATCH_PATHS {
+        return Err(format!("批量目录读取超出单次上限 ({MAX_VAULT_BATCH_PATHS})"));
+    }
+    let canonical = roots.resolve_root(root)?;
+    let mut out = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let target = rooted_path_from_canonical(canonical.clone(), rel)?;
+        if !target.exists() {
+            out.push(Vec::new());
+        } else {
+            out.push(list_dir_impl(&target)?);
+        }
+    }
+    Ok(out)
+}
+
+fn stats_batch_impl(
+    roots: &AuthorizedRoots,
+    root: &str,
+    paths: &[String],
+) -> Result<Vec<StatInfo>, String> {
+    if paths.len() > MAX_VAULT_BATCH_PATHS {
+        return Err(format!("批量状态读取超出单次上限 ({MAX_VAULT_BATCH_PATHS})"));
+    }
+    let canonical = roots.resolve_root(root)?;
+    let mut out = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let target = rooted_path_from_canonical(canonical.clone(), rel)?;
+        out.push(stat_impl(&target));
+    }
+    Ok(out)
+}
+
+fn read_texts_batch_impl(
+    roots: &AuthorizedRoots,
+    root: &str,
+    paths: &[String],
+) -> Result<Vec<BatchTextResult>, String> {
+    if paths.len() > MAX_VAULT_BATCH_PATHS {
+        return Err(format!("批量文本读取超出单次上限 ({MAX_VAULT_BATCH_PATHS})"));
+    }
+    let canonical = roots.resolve_root(root)?;
+    let mut total_bytes = 0_u64;
+    let mut out = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let target = match rooted_path_from_canonical(canonical.clone(), rel) {
+            Ok(p) => p,
+            Err(error) => {
+                out.push(BatchTextResult { ok: None, error: Some(error) });
+                continue;
+            }
+        };
+        let len = match fs::metadata(&target) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => {
+                out.push(BatchTextResult {
+                    ok: None,
+                    error: Some(format!("读取文件失败 {}: 目标不是普通文件", target.display())),
+                });
+                continue;
+            }
+            Err(err) => {
+                out.push(BatchTextResult {
+                    ok: None,
+                    error: Some(format!("读取文件失败 {}: {err}", target.display())),
+                });
+                continue;
+            }
+        };
+        if len > MAX_VAULT_BATCH_TEXT_BYTES || total_bytes.saturating_add(len) > MAX_VAULT_BATCH_TEXT_BYTES {
+            out.push(BatchTextResult {
+                ok: None,
+                error: Some("STE_BATCH_OVERSIZE".to_string()),
+            });
+            continue;
+        }
+        match read_text_impl(&target) {
+            Ok(content) => {
+                total_bytes = total_bytes.saturating_add(content.len() as u64);
+                out.push(BatchTextResult { ok: Some(content), error: None });
+            }
+            Err(error) => out.push(BatchTextResult { ok: None, error: Some(error) }),
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 async fn vault_list_dir(
     roots: tauri::State<'_, AuthorizedRoots>,
@@ -920,6 +1023,19 @@ async fn vault_list_dir(
 }
 
 #[tauri::command]
+async fn vault_list_dirs_batch(
+    roots: tauri::State<'_, AuthorizedRoots>,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<Vec<DirEntryInfo>>, String> {
+    let roots = roots.inner().clone();
+    run_blocking_cmd("vault_list_dirs_batch", None, move || {
+        list_dirs_batch_impl(&roots, &root, &paths)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn vault_read_text(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
@@ -929,6 +1045,131 @@ async fn vault_read_text(
     let diag_path = path.clone();
     run_blocking_cmd("vault_read_text", Some(diag_path), move || {
         read_text_impl(&authorized_rooted_path(&roots, &root, &path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_read_texts_batch(
+    roots: tauri::State<'_, AuthorizedRoots>,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<BatchTextResult>, String> {
+    let roots = roots.inner().clone();
+    run_blocking_cmd("vault_read_texts_batch", None, move || {
+        read_texts_batch_impl(&roots, &root, &paths)
+    })
+    .await
+}
+
+fn strip_story_heavy_fields(mut root: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = root.as_object_mut() {
+        if let Some(session) = obj.get_mut("session").and_then(|v| v.as_object_mut()) {
+            if let Some(messages) = session.get_mut("messages").and_then(|v| v.as_array_mut()) {
+                for msg in messages {
+                    if let Some(m) = msg.as_object_mut() {
+                        m.retain(|k, _| k == "timestamp" || k == "rawData");
+                        if let Some(raw) = m.get_mut("rawData").and_then(|v| v.as_object_mut()) {
+                            raw.retain(|k, _| {
+                                k == "gen_finished" || k == "gen_started" || k == "send_date"
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(branches) = obj.get_mut("branches").and_then(|v| v.as_array_mut()) {
+            for branch in branches {
+                if let Some(b) = branch.as_object_mut() {
+                    if let Some(bs) = b.get_mut("session").and_then(|v| v.as_object_mut()) {
+                        bs.remove("messages");
+                    }
+                }
+            }
+        }
+    }
+    root
+}
+
+fn read_story_skeletons_batch_impl(
+    roots: &AuthorizedRoots,
+    root: &str,
+    paths: &[String],
+) -> Result<Vec<BatchTextResult>, String> {
+    if paths.len() > 64 {
+        return Err("批量故事摘要读取超出单次上限 (64)".to_string());
+    }
+    let canonical = roots.resolve_root(root)?;
+    let resolved_targets: Vec<Result<PathBuf, String>> = paths
+        .iter()
+        .map(|rel| rooted_path_from_canonical(canonical.clone(), rel))
+        .collect();
+
+    let worker_count = resolved_targets.len().clamp(1, 4);
+    let chunk_size = resolved_targets.len().div_ceil(worker_count).max(1);
+    let mut results = Vec::with_capacity(resolved_targets.len());
+    std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for chunk in resolved_targets.chunks(chunk_size) {
+            handles.push(s.spawn(move || {
+                chunk
+                    .iter()
+                    .map(|target_res| match target_res {
+                        Err(e) => BatchTextResult {
+                            ok: None,
+                            error: Some(e.clone()),
+                        },
+                        Ok(target) => match fs::read(target) {
+                            Err(err) => BatchTextResult {
+                                ok: None,
+                                error: Some(format!("读取文件失败 {}: {err}", target.display())),
+                            },
+                            Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                                Err(err) => BatchTextResult {
+                                    ok: None,
+                                    error: Some(format!("JSON 解析失败: {err}")),
+                                },
+                                Ok(val) => {
+                                    let slim = strip_story_heavy_fields(val);
+                                    match serde_json::to_string(&slim) {
+                                        Ok(text) => BatchTextResult {
+                                            ok: Some(text),
+                                            error: None,
+                                        },
+                                        Err(err) => BatchTextResult {
+                                            ok: None,
+                                            error: Some(err.to_string()),
+                                        },
+                                    }
+                                }
+                            },
+                        },
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => results.extend(part),
+                Err(_) => results.push(BatchTextResult {
+                    ok: None,
+                    error: Some("故事摘要线程执行异常".to_string()),
+                }),
+            }
+        }
+    });
+    Ok(results)
+}
+
+#[tauri::command]
+async fn vault_read_story_skeletons_batch(
+    roots: tauri::State<'_, AuthorizedRoots>,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<BatchTextResult>, String> {
+    let roots = roots.inner().clone();
+    run_blocking_cmd("vault_read_story_skeletons_batch", None, move || {
+        read_story_skeletons_batch_impl(&roots, &root, &paths)
     })
     .await
 }
@@ -1142,6 +1383,19 @@ async fn vault_stat(
     let diag_path = path.clone();
     run_blocking_cmd("vault_stat", Some(diag_path), move || {
         Ok(stat_impl(&authorized_rooted_path(&roots, &root, &path)?))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn vault_stats_batch(
+    roots: tauri::State<'_, AuthorizedRoots>,
+    root: String,
+    paths: Vec<String>,
+) -> Result<Vec<StatInfo>, String> {
+    let roots = roots.inner().clone();
+    run_blocking_cmd("vault_stats_batch", None, move || {
+        stats_batch_impl(&roots, &root, &paths)
     })
     .await
 }
@@ -1594,7 +1848,10 @@ pub fn run() {
             get_environment_info,
             open_log_directory,
             vault_list_dir,
+            vault_list_dirs_batch,
             vault_read_text,
+            vault_read_texts_batch,
+            vault_read_story_skeletons_batch,
             vault_write_text,
             vault_read_binary,
             vault_fingerprint,
@@ -1606,6 +1863,7 @@ pub fn run() {
             vault_rename,
             vault_mkdir,
             vault_stat,
+            vault_stats_batch,
             vault_read_abs_text,
             pick_chat_file,
             save_text_export,
@@ -2675,5 +2933,92 @@ mod tests {
         restore_authorized_roots(&restarted, &config_dir).unwrap();
         assert!(authorized_rooted_path(&restarted, reconnecting.to_str().unwrap(), "").is_ok());
         let _ = fs::remove_dir_all(&config_dir);
+    }
+
+    #[test]
+    fn batch_commands_enforce_root_bounds_and_match_single_calls() {
+        let root = temp_root("vault-batch-ops");
+        let roots = AuthorizedRoots::default();
+        roots.authorize(&root).unwrap();
+        fs::create_dir_all(root.join("角色").join("甲").join("故事")).unwrap();
+        fs::write(root.join("角色").join("甲").join("档案.json"), r#"{"id":"a"}"#).unwrap();
+
+        let root_str = root.to_str().unwrap();
+        let dirs = list_dirs_batch_impl(
+            &roots,
+            root_str,
+            &["角色/甲".to_string(), "角色/不存在".to_string()],
+        )
+        .unwrap();
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs[0].iter().any(|e| e.name == "档案.json" && !e.is_dir));
+        assert!(dirs[1].is_empty());
+
+        let stats = stats_batch_impl(
+            &roots,
+            root_str,
+            &["角色/甲/档案.json".to_string(), "角色/甲/缺失.json".to_string()],
+        )
+        .unwrap();
+        assert!(stats[0].exists && !stats[0].is_dir);
+        assert!(!stats[1].exists);
+
+        let texts = read_texts_batch_impl(
+            &roots,
+            root_str,
+            &[
+                "角色/甲/档案.json".to_string(),
+                "角色/甲/缺失.json".to_string(),
+                "../escape.json".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(texts[0].ok.as_deref(), Some(r#"{"id":"a"}"#));
+        assert!(texts[1].error.is_some());
+        assert!(texts[2].error.is_some());
+
+        assert!(list_dirs_batch_impl(&roots, root_str, &["../escape".to_string()]).is_err());
+        assert!(stats_batch_impl(&roots, root_str, &["../escape".to_string()]).is_err());
+
+        fs::create_dir_all(root.join("角色").join("甲").join("故事").join("主线")).unwrap();
+        let heavy_story = serde_json::json!({
+            "id": "s-1",
+            "title": "长篇主线",
+            "updatedAt": 100,
+            "customTopField": "keep",
+            "session": {
+                "id": "sess-1",
+                "character": { "name": "甲" },
+                "rawMetadata": { "ste_catalog": { "avatar": "a.png", "fileName": "main.jsonl", "aliases": ["主线"] } },
+                "messages": [
+                    { "id": "m1", "role": "assistant", "content": "x".repeat(50_000), "swipes": ["y".repeat(20_000)], "timestamp": 12345, "rawData": { "mes": "z".repeat(50_000), "send_date": "2026-10-01T00:00:00Z", "extra": { "reasoning": "huge" } } }
+                ]
+            },
+            "branches": [
+                { "id": "b1", "name": "支线", "updatedAt": 101, "session": { "rawMetadata": { "ste_catalog": { "fileName": "b1.jsonl" } }, "messages": [{ "content": "w".repeat(50_000) }] } }
+            ]
+        });
+        fs::write(
+            root.join("角色").join("甲").join("故事").join("主线").join("故事.json"),
+            serde_json::to_string(&heavy_story).unwrap(),
+        )
+        .unwrap();
+        let skeletons = read_story_skeletons_batch_impl(
+            &roots,
+            root_str,
+            &["角色/甲/故事/主线/故事.json".to_string()],
+        )
+        .unwrap();
+        let slim_str = skeletons[0].ok.as_ref().unwrap();
+        assert!(slim_str.len() < 1_000);
+        let slim_val: serde_json::Value = serde_json::from_str(slim_str).unwrap();
+        assert_eq!(slim_val["customTopField"], "keep");
+        assert_eq!(slim_val["session"]["messages"].as_array().unwrap().len(), 1);
+        assert!(slim_val["session"]["messages"][0].get("content").is_none());
+        assert_eq!(slim_val["session"]["messages"][0]["timestamp"], 12345);
+        assert_eq!(slim_val["session"]["messages"][0]["rawData"]["send_date"], "2026-10-01T00:00:00Z");
+        assert!(slim_val["branches"][0]["session"].get("messages").is_none());
+        assert_eq!(slim_val["branches"][0]["session"]["rawMetadata"]["ste_catalog"]["fileName"], "b1.jsonl");
+        let _ = fs::remove_dir_all(&root);
     }
 }
