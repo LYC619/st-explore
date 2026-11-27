@@ -1,6 +1,6 @@
 import { tr, formatList } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -204,18 +204,72 @@ function QuickReplyList({ fs }: { fs: VaultFs }) {
   );
 }
 
+const MAX_CONCURRENT_ARCHIVE_IMAGE_READS = 3;
+let activeArchiveImageReads = 0;
+const pendingArchiveImageQueue: Array<() => void> = [];
+
+function scheduleArchiveImageRead(
+  fs: VaultFs,
+  path: string,
+  isCancelled: () => boolean,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const start = () => {
+      if (isCancelled()) {
+        resolve(null);
+        return;
+      }
+      activeArchiveImageReads++;
+      fs.readBinary(path)
+        .then((base64) => resolve(isCancelled() ? null : base64))
+        .catch(() => resolve(null))
+        .finally(() => {
+          activeArchiveImageReads--;
+          const next = pendingArchiveImageQueue.shift();
+          next?.();
+        });
+    };
+    if (activeArchiveImageReads < MAX_CONCURRENT_ARCHIVE_IMAGE_READS) start();
+    else pendingArchiveImageQueue.push(start);
+  });
+}
+
+function useVisibleOnce(ref: React.RefObject<HTMLElement | null>): boolean {
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (visible || typeof IntersectionObserver === 'undefined') return;
+    const node = ref.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '160px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, visible]);
+  return visible;
+}
+
 function VaultImage({ fs, path, name, className }: { fs: VaultFs; path: string; name: string; className?: string }) {
+  const holderRef = useRef<HTMLSpanElement>(null);
+  const visible = useVisibleOnce(holderRef);
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
-    void fs.readBinary(path).then((base64) => {
-      if (!cancelled) setSrc(`data:${imageMimeType(name)};base64,${base64}`);
-    }).catch(() => { if (!cancelled) setSrc(null); });
+    void scheduleArchiveImageRead(fs, path, () => cancelled).then((base64) => {
+      if (!cancelled && base64) setSrc(`data:${imageMimeType(name)};base64,${base64}`);
+    });
     return () => { cancelled = true; };
-  }, [fs, name, path]);
+  }, [fs, name, path, visible]);
   return src
     ? <img src={src} alt={name} className={className} loading="lazy" />
-    : <span className={cn('flex items-center justify-center bg-[var(--hover-overlay)] text-[color:var(--text-muted)]', className)}><UserRound className="h-6 w-6" /></span>;
+    : <span ref={holderRef} className={cn('flex items-center justify-center bg-[var(--hover-overlay)] text-[color:var(--text-muted)]', className)}><UserRound className="h-6 w-6" /></span>;
 }
 
 function PersonaList({ fs }: { fs: VaultFs }) {
@@ -266,17 +320,20 @@ function FileGlyph({ file }: { file: ArchiveFileItem }) {
 }
 
 function ArchiveImageThumbnail({ fs, file }: { fs: VaultFs; file: ArchiveFileItem }) {
+  const holderRef = useRef<HTMLSpanElement>(null);
+  const visible = useVisibleOnce(holderRef);
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
-    void fs.readBinary(file.path).then((base64) => {
-      if (!cancelled) setSrc(`data:${imageMimeType(file.name)};base64,${base64}`);
-    }).catch(() => { if (!cancelled) setSrc(null); });
+    void scheduleArchiveImageRead(fs, file.path, () => cancelled).then((base64) => {
+      if (!cancelled && base64) setSrc(`data:${imageMimeType(file.name)};base64,${base64}`);
+    });
     return () => { cancelled = true; };
-  }, [file, fs]);
+  }, [file, fs, visible]);
   return src
     ? <img src={src} alt="" className="h-20 w-full rounded-md object-cover" loading="lazy" />
-    : <span className="flex h-20 w-full items-center justify-center rounded-md bg-[var(--hover-overlay)]"><ImageIcon className="h-6 w-6 opacity-50" /></span>;
+    : <span ref={holderRef} className="flex h-20 w-full items-center justify-center rounded-md bg-[var(--hover-overlay)]"><ImageIcon className="h-6 w-6 opacity-50" /></span>;
 }
 
 function ArchiveDirectoryView({ fs, root, title }: { fs: VaultFs; root: string; title: string }) {
@@ -372,7 +429,7 @@ export function SectionContent({ fs, section }: { fs: VaultFs; section: BrowserS
   if (section === 'quick-replies') return <QuickReplyList fs={fs} />;
   if (section === 'personas') return <PersonaList fs={fs} />;
   const category = OTHER_ASSET_CATEGORIES.find((item) => item.id === section)!;
-  return <ArchiveDirectoryView fs={fs} root={category.relativePath} title={category.label} />;
+  return <ArchiveDirectoryView key={category.id} fs={fs} root={category.relativePath} title={category.label} />;
 }
 
 /** 「安全只读」徽标：页头用，提醒扩展代码不会被执行 */

@@ -17,7 +17,7 @@ import type { RemoveOptions } from '@/lib/repo';
  */
 import { useMemo, useState, useEffect, useCallback, useRef, useSyncExternalStore, type ChangeEvent  } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { getVaultEpoch, subscribeActiveVault } from '@/lib/vault/active';
+import { getActiveVault, getVaultEpoch, subscribeActiveVault } from '@/lib/vault/active';
 import {
   Globe,
   Regex as RegexIcon,
@@ -54,6 +54,7 @@ import { cn } from '@/lib/utils';
 import { classifyAssetSource, type AssetSource } from '@/lib/asset-source';
 import type { WorldBookItem } from '@/types/worldbook';
 import type { RegexCollectionItem } from '@/types/regex';
+import type { AssetIndexEntry } from '@/lib/asset-index-entry';
 import { getAllWorldBooks, deleteWorldBook, saveWorldBook } from '@/lib/worldbook-db';
 import { readWorldBookUpload, worldBookItemFromUpload } from '@/lib/worldbook-file-import';
 import { getAllRegexCollections, deleteRegexCollection, buildRegexCollection, saveRegexCollection } from '@/lib/regex-db';
@@ -161,8 +162,8 @@ const AssetLibrary = () => {
   /** 无 tab 时页面停在其他资产；`?section=` 决定看哪一类归档 */
   const section = readBrowserSection(searchParams.get('section'));
 
-  const [worldbooks, setWorldbooks] = useState<WorldBookItem[]>([]);
-  const [regexes, setRegexes] = useState<RegexCollectionItem[]>([]);
+  const [worldbooks, setWorldbooks] = useState<(WorldBookItem | AssetIndexEntry)[]>([]);
+  const [regexes, setRegexes] = useState<(RegexCollectionItem | AssetIndexEntry)[]>([]);
   /** assetId → 引用它的角色名列表（绑定关系展示 + 删除提示） */
   const [refNames, setRefNames] = useState<Record<string, string[]>>({});
   const [refLoadFailed, setRefLoadFailed] = useState(false);
@@ -196,9 +197,14 @@ const AssetLibrary = () => {
     setLoading(true);
     try {
       let charIndexFailed = false;
+      const activeVault = getActiveVault();
       const [wbs, rs, chars] = await Promise.all([
-        getAllWorldBooks(),
-        getAllRegexCollections(),
+        activeVault
+          ? activeVault.repo<WorldBookItem>('worldbooks').listLight() as Promise<(WorldBookItem | AssetIndexEntry)[]>
+          : getAllWorldBooks(),
+        activeVault
+          ? activeVault.repo<RegexCollectionItem>('regexes').listLight() as Promise<(RegexCollectionItem | AssetIndexEntry)[]>
+          : getAllRegexCollections(),
         // 引用名称是附加信息；索引失败不应抹掉已经成功读取的资产列表，但要给出可见降级提示。
         listCharacterIndex().catch(() => { charIndexFailed = true; return []; }),
       ]);

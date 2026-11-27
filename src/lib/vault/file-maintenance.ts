@@ -465,6 +465,28 @@ async function rollback(fs: VaultFs, manifest: Manifest): Promise<void> {
   await fs.removeFile(manifestPath(manifest.operationId));
 }
 
+async function hasAnyRetainedFileOrUnsafeEntry(fs: VaultFs, dir: string, depth = 0): Promise<boolean> {
+  if (depth > 40) return true;
+  let entries: VaultEntry[];
+  try { entries = await fs.list(dir); } catch { return true; }
+  for (const entry of entries) {
+    if (!safeExistingSegment(entry.name) || entry.isSymlink || !entry.isDir) return true;
+    if (await hasAnyRetainedFileOrUnsafeEntry(fs, joinPath(dir, entry.name), depth + 1)) return true;
+  }
+  return false;
+}
+
+async function pruneEmptyDirTree(fs: VaultFs, dir: string, depth = 0): Promise<void> {
+  if (depth > 40) return;
+  try {
+    for (const entry of await fs.list(dir)) {
+      if (!safeExistingSegment(entry.name) || entry.isSymlink || !entry.isDir) return;
+      await pruneEmptyDirTree(fs, joinPath(dir, entry.name), depth + 1);
+    }
+    await fs.removeEmptyDir(dir);
+  } catch { /* best-effort empty shell directory tidy */ }
+}
+
 /** Prepared operations have no committed deletion: recover all their source files first. */
 export async function recoverFileMaintenance(fs: VaultFs): Promise<void> {
   await recoverRecordMoves(fs);
@@ -473,9 +495,11 @@ export async function recoverFileMaintenance(fs: VaultFs): Promise<void> {
     if (entry.isSymlink || !entry.isDir || !operationIdPattern.test(entry.name)) throw new Error('保留区存在无法确认的恢复内容，请先检查');
     if (activeOpsOf(fs).has(entry.name)) continue;
     if (!(await fs.stat(manifestPath(entry.name))).exists) {
-      // Completed rollbacks leave empty directories, but never unpublished files.
-      const scan = await inventory(fs);
-      if ([...scan.files.keys()].some(path => path.startsWith(`${RETAINED}/${entry.name}/`))) throw new Error('保留区缺少恢复清单');
+      // Completed rollbacks or recycled operations leave empty directories, never unpublished files.
+      // Check only this operation's subtree instead of scanning the entire vault on startup.
+      const opRoot = `${RETAINED}/${entry.name}`;
+      if (await hasAnyRetainedFileOrUnsafeEntry(fs, opRoot)) throw new Error('保留区缺少恢复清单');
+      await pruneEmptyDirTree(fs, opRoot);
       continue;
     }
     const manifest = await readManifest(fs, entry.name);
@@ -722,9 +746,9 @@ export async function cleanupVaultFiles(scan: FileMaintenanceScan, selectedPaths
   return queueCleanup(scan, selectedPaths);
 }
 
-function queueCleanup(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number): Promise<FileCleanupResult> {
+function queueCleanup(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number, freshScan?: FileMaintenanceScan): Promise<FileCleanupResult> {
   return withVaultMutation(scan.vault.fs, async () => {
-    const res = await cleanupFiles(scan, selectedPaths, expiredBefore);
+    const res = await cleanupFiles(scan, selectedPaths, expiredBefore, freshScan);
     const ops = new Set(
       res.removed
         .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
@@ -744,22 +768,27 @@ async function tidyEmptyRetainedOperations(fs: VaultFs, opIds: Set<string>): Pro
         if ((await fs.stat(stagedPath(m, f.path))).exists) { anyRemaining = true; break; }
       }
       if (!anyRemaining) {
+        const filesRoot = `${RETAINED}/${opId}/files`;
+        if ((await fs.stat(filesRoot)).exists) {
+          if (await hasAnyRetainedFileOrUnsafeEntry(fs, filesRoot)) continue;
+          await pruneEmptyDirTree(fs, filesRoot);
+          if ((await fs.stat(filesRoot)).exists) continue;
+        }
         if ((await fs.stat(`${RETAINED}/${opId}/committed.json`)).exists) await fs.removeFile(`${RETAINED}/${opId}/committed.json`);
         if ((await fs.stat(manifestPath(opId))).exists) await fs.removeFile(manifestPath(opId));
-        await fs.removeEmptyDir(`${RETAINED}/${opId}/files`);
         await fs.removeEmptyDir(`${RETAINED}/${opId}`);
       }
     } catch { /* best-effort metadata tidy after file recycle */ }
   }
 }
 
-async function cleanupFiles(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number): Promise<FileCleanupResult> {
+async function cleanupFiles(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number, precomputedFresh?: FileMaintenanceScan): Promise<FileCleanupResult> {
   const { vault, epoch } = scan, fs = vault.fs;
   const check = () => { if (getVaultEpoch() !== epoch || getActiveVault() && getActiveVault() !== vault) throw new Error('文件库已切换，请重新检查'); };
   check();
   if (!scan.complete) throw new Error('检查未完成，不能安全清理');
   const result: FileCleanupResult = { removed: [], skipped: [], failed: [], bytes: 0, usesTrash: !!fs.trashFile };
-  const fresh = await scanVaultFiles(vault);
+  const fresh = precomputedFresh ?? await scanVaultFiles(vault);
   check();
   for (const path of new Set(selectedPaths)) {
     check();
@@ -814,10 +843,21 @@ export async function recycleExpiredFiles(vault: VaultBackend, now = Date.now())
   }
   check();
   if (!due) return result;
-  const scan = await scanVaultFiles(vault);
-  check();
-  const expired = scan.entries.filter(entry => entry.selectable && entry.category === 'retained' && entry.recycleAfter !== undefined && entry.recycleAfter <= now);
-  return queueCleanup(scan, expired.map(entry => entry.path), now);
+  return withVaultMutation(fs, async () => {
+    check();
+    const scan = await scanVaultFiles(vault);
+    check();
+    if (!scan.complete) return result;
+    const expired = scan.entries.filter(entry => entry.selectable && entry.category === 'retained' && entry.recycleAfter !== undefined && entry.recycleAfter <= now);
+    const res = await cleanupFiles(scan, expired.map(entry => entry.path), now, scan);
+    const ops = new Set(
+      res.removed
+        .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
+        .filter((x): x is string => Boolean(x)),
+    );
+    await tidyEmptyRetainedOperations(fs, ops);
+    return res;
+  });
 }
 
 interface RecordMove {

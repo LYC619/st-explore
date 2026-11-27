@@ -61,8 +61,9 @@ export function MigrationNotice({ children }: MigrationNoticeProps) {
 
   if (state.status === 'checking') {
     return (
-      <div className="h-full min-h-48 flex items-center justify-center" role="status" aria-label={tr("正在检查档案库")}>
-        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-2.5 text-muted-foreground" role="status" aria-label={tr("正在检查档案库")}>
+        <Loader2 className="h-5 w-5 animate-spin" />
+        <span className="text-xs">{tr("正在检查档案库")}</span>
       </div>
     );
   }

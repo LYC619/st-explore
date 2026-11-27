@@ -163,3 +163,26 @@ it('previews selected targets without reading other characters', async () => {
   expect(previews.map(preview => preview.count)).toEqual([1, 1]);
   expect(readText.mock.calls.filter(([path]) => path === '角色/c/档案.json')).toHaveLength(0);
 });
+
+it('prunes nested empty retained folders on expiry and self-heals manifestless empty shell folders without full-vault scans', async () => {
+  const { vault, mem } = await setup();
+  await vault.repo('characters').remove('c', { deleteFiles: true });
+  const result = await maintenance.recycleExpiredFiles(vault, time + 31 * day);
+  expect(result.removed).toHaveLength(1);
+  // Nested files/角色/c must be completely pruned together with manifest.json and committed.json
+  expect(await mem.list('.ste/retained')).toEqual([]);
+
+  // Simulate legacy manifestless empty shell folders left behind in .ste/retained
+  await vault.repo('characters').put({ ...buildCharacterFromCard({ name: 'hero' }), id: 'hero' });
+  const shellOp = '11111111-2222-3333-4444-555555555555';
+  await mem.mkdir(`.ste/retained/${shellOp}/files/角色/旧角色/故事/旧故事`);
+  const readText = vi.fn((path: string) => mem.readText(path));
+  await maintenance.recoverFileMaintenance({ ...mem, readText });
+  expect(readText).not.toHaveBeenCalled();
+  expect(await mem.list('.ste/retained')).toEqual([]);
+
+  // If an unpublished actual file exists without manifest.json, safety check still rejects
+  const orphanOp = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  await mem.writeText(`.ste/retained/${orphanOp}/files/角色/孤儿/档案.json`, '{}');
+  await expect(maintenance.recoverFileMaintenance(mem)).rejects.toThrow('保留区缺少恢复清单');
+});

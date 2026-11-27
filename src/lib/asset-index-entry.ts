@@ -15,6 +15,9 @@ export interface AssetIndexEntry {
   createdAt: number;
   updatedAt: number;
   entryCount: number;
+  derived?: boolean;
+  fromST?: boolean;
+  stGlobal?: boolean;
   autoSaved?: boolean;
   sourceModifiedAt?: number;
   catalog?: PresetCatalogSummary;
@@ -31,6 +34,9 @@ export function toAssetIndex(item: IndexedAsset | AssetIndexEntry): AssetIndexEn
     : 'rules' in item ? item.rules.length : item.entryCount;
   return {
     id: item.id, title: item.title, createdAt: item.createdAt, updatedAt: item.updatedAt, entryCount,
+    ...('derived' in item && item.derived ? { derived: true } : {}),
+    ...('sourcePath' in item && item.sourcePath ? { fromST: true } : ('fromST' in item && item.fromST ? { fromST: true } : {})),
+    ...('stGlobal' in item && item.stGlobal ? { stGlobal: true } : {}),
     autoSaved: 'autoSaved' in item ? item.autoSaved : undefined,
     sourceModifiedAt: 'sourceModifiedAt' in item ? item.sourceModifiedAt : undefined,
     ...('preset' in item ? { source: classifyAssetSource({ derived: !!item.derived, autoSaved: item.autoSaved, fromST: !!item.sourcePath }) }

@@ -17,9 +17,9 @@ export interface AssetLibraryRow {
 }
 
 interface AssetLibrarySources {
-  worldbooks: WorldBookItem[];
+  worldbooks: (WorldBookItem | AssetIndexEntry)[];
   presets: (PresetItem | AssetIndexEntry)[];
-  regexes: RegexCollectionItem[];
+  regexes: (RegexCollectionItem | AssetIndexEntry)[];
 }
 
 const newestFirst = (a: AssetLibraryRow, b: AssetLibraryRow) => b.updatedAt - a.updatedAt;
@@ -33,10 +33,10 @@ export function buildAssetLibraryRows(sources: AssetLibrarySources): {
     worldbook: sources.worldbooks.map((item) => ({
       id: item.id,
       title: item.title,
-      itemCount: Object.keys(item.worldbook.entries).length,
+      itemCount: 'worldbook' in item ? Object.keys(item.worldbook.entries).length : item.entryCount,
       derived: !!item.derived,
       autoSaved: item.autoSaved,
-      fromST: !!item.sourcePath,
+      fromST: 'worldbook' in item ? !!item.sourcePath : !!item.fromST,
       stGlobal: item.stGlobal,
       sourceModifiedAt: item.sourceModifiedAt,
       updatedAt: item.updatedAt,
@@ -54,9 +54,9 @@ export function buildAssetLibraryRows(sources: AssetLibrarySources): {
     regex: sources.regexes.map((item) => ({
       id: item.id,
       title: item.title,
-      itemCount: item.rules.length,
+      itemCount: 'rules' in item ? item.rules.length : item.entryCount,
       derived: !!item.derived,
-      fromST: !!item.sourcePath,
+      fromST: 'rules' in item ? !!item.sourcePath : !!item.fromST,
       updatedAt: item.updatedAt,
     })).sort(newestFirst),
   };

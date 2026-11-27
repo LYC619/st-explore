@@ -32,9 +32,9 @@ struct AuthorizedRootSet {
     library_locks: HashMap<PathBuf, library_lease::LibraryLease>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AuthorizedRoots {
-    state: Mutex<AuthorizedRootSet>,
+    state: std::sync::Arc<Mutex<AuthorizedRootSet>>,
 }
 
 impl AuthorizedRoots {
@@ -888,56 +888,81 @@ fn restore_authorized_roots(roots: &AuthorizedRoots, config_dir: &Path) -> Resul
     persist_authorized_roots(roots, config_dir)
 }
 
+async fn run_blocking_cmd<T: Send + 'static>(
+    name: &'static str,
+    path: Option<String>,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    diagnostics::command_async(name, path, async {
+        tauri::async_runtime::spawn_blocking(work)
+            .await
+            .map_err(|e| format!("后台文件任务执行失败: {e}"))?
+    })
+    .await
+}
+
 #[tauri::command]
-fn vault_list_dir(
+async fn vault_list_dir(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<Vec<DirEntryInfo>, String> {
-    diagnostics::command("vault_list_dir", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_list_dir", Some(diag_path), move || {
         let path = authorized_rooted_path(&roots, &root, &path)?;
         if !path.exists() {
             return Ok(Vec::new());
         }
         list_dir_impl(&path)
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_read_text(
+async fn vault_read_text(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<String, String> {
-    diagnostics::command("vault_read_text", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_read_text", Some(diag_path), move || {
         read_text_impl(&authorized_rooted_path(&roots, &root, &path)?)
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_write_text(
+async fn vault_write_text(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
     content: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_write_text", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_write_text", Some(diag_path), move || {
         write_bytes_atomic(
             &authorized_writable_path(&roots, &root, &path)?,
             content.as_bytes(),
         )
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_read_binary(
+async fn vault_read_binary(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<String, String> {
-    diagnostics::command("vault_read_binary", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_read_binary", Some(diag_path), move || {
         read_binary_impl(&authorized_rooted_path(&roots, &root, &path)?)
     })
+    .await
 }
 
 /// Hash bytes in bounded native memory. No base64 or file body crosses IPC.
@@ -957,46 +982,58 @@ fn fingerprint_impl(path: &Path) -> Result<String, String> {
 
 #[tauri::command]
 async fn vault_fingerprint(roots: tauri::State<'_, AuthorizedRoots>, root: String, path: String) -> Result<String, String> {
-    diagnostics::command_async("vault_fingerprint", Some(path.clone()), async {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_fingerprint", Some(diag_path), move || {
         let target = authorized_rooted_path(&roots, &root, &path)?;
-        tauri::async_runtime::spawn_blocking(move || fingerprint_impl(&target)).await.map_err(|_| "文件校验任务失败".to_string())?
-    }).await
+        fingerprint_impl(&target)
+    })
+    .await
 }
 
 #[tauri::command]
-fn vault_write_binary(
+async fn vault_write_binary(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
     base64: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_write_binary", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_write_binary", Some(diag_path), move || {
         write_binary_impl(&authorized_writable_path(&roots, &root, &path)?, &base64)
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_remove_file(
+async fn vault_remove_file(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_remove_file", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_remove_file", Some(diag_path), move || {
         remove_file_impl(&authorized_mutation_path(&roots, &root, &path)?)
     })
+    .await
 }
 
 /// 送进系统回收站而不是抹掉。给用户主动删自己文件的场景用（立绘等），
 /// 删错了还能从回收站捞回来；程序自己维护的中间文件仍走 vault_remove_file。
 #[tauri::command]
-fn vault_trash_file(
+async fn vault_trash_file(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_trash_file", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_trash_file", Some(diag_path), move || {
         trash_file_impl(&authorized_mutation_path(&roots, &root, &path)?)
     })
+    .await
 }
 
 /// 把库内文件交给系统默认程序（reveal=true 则在文件管理器里定位）。
@@ -1048,63 +1085,78 @@ fn validate_external_open(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn vault_remove_empty_dir(
+async fn vault_remove_empty_dir(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<bool, String> {
-    diagnostics::command("vault_remove_empty_dir", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_remove_empty_dir", Some(diag_path), move || {
         remove_empty_dir_impl(&authorized_writable_path(&roots, &root, &path)?)
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_rename(
+async fn vault_rename(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     from: String,
     to: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_rename", Some(from.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = from.clone();
+    run_blocking_cmd("vault_rename", Some(diag_path), move || {
         if from.is_empty() || to.is_empty() || from == ".ste-control" || to == ".ste-control" { return Err("不能移动库根或库控制目录".into()); }
         rename_impl(
             &authorized_writable_path(&roots, &root, &from)?,
             &authorized_writable_path(&roots, &root, &to)?,
         )
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_mkdir(
+async fn vault_mkdir(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_mkdir", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_mkdir", Some(diag_path), move || {
         let path = authorized_writable_path(&roots, &root, &path)?;
         fs::create_dir_all(&path).map_err(|e| format!("创建目录失败 {}: {e}", path.display()))
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_stat(
+async fn vault_stat(
     roots: tauri::State<'_, AuthorizedRoots>,
     root: String,
     path: String,
 ) -> Result<StatInfo, String> {
-    diagnostics::command("vault_stat", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_stat", Some(diag_path), move || {
         Ok(stat_impl(&authorized_rooted_path(&roots, &root, &path)?))
     })
+    .await
 }
 
 #[tauri::command]
-fn vault_read_abs_text(
+async fn vault_read_abs_text(
     roots: tauri::State<'_, AuthorizedRoots>,
     path: String,
 ) -> Result<String, String> {
-    diagnostics::command("vault_read_abs_text", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_read_abs_text", Some(diag_path), move || {
         read_text_impl(&authorized_read_absolute_path(&roots, &path)?)
     })
+    .await
 }
 
 #[derive(Serialize, Debug)]
@@ -1281,31 +1333,37 @@ async fn save_binary_export(
 }
 
 #[tauri::command]
-fn vault_write_abs_text(
+async fn vault_write_abs_text(
     roots: tauri::State<'_, AuthorizedRoots>,
     path: String,
     content: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_write_abs_text", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_write_abs_text", Some(diag_path), move || {
         write_bytes_atomic(
             &authorized_writeback_path(&roots, &path)?,
             content.as_bytes(),
         )
     })
+    .await
 }
 
 /// 按绝对路径写二进制（阅读包导出用）。
 /// 与 vault_write_abs_text 同一条授权路径，只是载荷走 base64——
 /// 阅读包是 zip，塞不进 String。
 #[tauri::command]
-fn vault_write_abs_binary(
+async fn vault_write_abs_binary(
     roots: tauri::State<'_, AuthorizedRoots>,
     path: String,
     base64: String,
 ) -> Result<(), String> {
-    diagnostics::command("vault_write_abs_binary", Some(path.clone()), || {
+    let roots = roots.inner().clone();
+    let diag_path = path.clone();
+    run_blocking_cmd("vault_write_abs_binary", Some(diag_path), move || {
         write_binary_impl(&authorized_write_absolute_path(&roots, &path)?, &base64)
     })
+    .await
 }
 
 #[tauri::command]
@@ -1346,30 +1404,32 @@ fn app_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn config_get(app: tauri::AppHandle, key: String) -> Result<Option<serde_json::Value>, String> {
-    diagnostics::command("config_get", None, || {
+async fn config_get(app: tauri::AppHandle, key: String) -> Result<Option<serde_json::Value>, String> {
+    run_blocking_cmd("config_get", None, move || {
         let value = config_get_impl(&app_config_dir(&app)?, &key)?;
         diagnostics::config_result(&key, value.as_ref().map(diagnostics::value_count).unwrap_or(0), false);
         Ok(value)
     })
+    .await
 }
 
 #[tauri::command]
-fn config_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> Result<(), String> {
-    diagnostics::command("config_set", None, || {
+async fn config_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> Result<(), String> {
+    run_blocking_cmd("config_set", None, move || {
         let count = diagnostics::value_count(&value);
         config_set_authorized(&app.state::<AuthorizedRoots>(), &app_config_dir(&app)?, &key, value)?;
         diagnostics::config_result(&key, count, true);
         Ok(())
     })
+    .await
 }
 
 #[tauri::command]
-fn config_set_batch(
+async fn config_set_batch(
     app: tauri::AppHandle,
     entries: HashMap<String, serde_json::Value>,
 ) -> Result<(), String> {
-    diagnostics::command("config_set_batch", None, || {
+    run_blocking_cmd("config_set_batch", None, move || {
         for key in entries.keys() {
             if !CONFIG_WRITABLE_KEYS.contains(&key.as_str()) {
                 return Err(format!("拒绝写入未知配置项: {key}"));
@@ -1386,6 +1446,7 @@ fn config_set_batch(
         }
         Ok(())
     })
+    .await
 }
 
 #[tauri::command]
