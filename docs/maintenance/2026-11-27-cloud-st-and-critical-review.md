@@ -63,5 +63,8 @@
 ### 尚未执行或留待用户实测的边界
 
 - **真实云端 SillyTavern 桌面实机联调**：云端直连与实机伴侣窗口已在单元测试与组件测试通过模拟原版 ST 1.14 端点、CSRF 轮换、503 容器唤醒与 Cloudflare 护盾响应完成验证；真实 Zeabur／自建酒馆网络环境、Turnstile 真人点击过盾与 Tauri 原生伴侣子窗口实际手感留待用户在桌面端实测确认。
-- **打包、合并与发布状态**：针对用户首测 `2026-11-27-cloud-st-link`（`4cdf82bd8dc6`）反馈的「附属库切换发卡、角色库卡片被堵与重启黑屏转圈」，定位并根治了到期回收清理残留无清单嵌套空目录触发启动全库重复扫描、Tauri `vault_*`/`config_*` 同步命令阻塞界面主线程、附属库全量世界书重读与背景缩略图无上限并发读图四项问题（提交 `2b0f58f`），并重打干净双包 `release/2026-11-27-cloud-st-link-fix/`（`2b0f58fc4b6b`，`dirty: false`，`packaged-not-run`：安装版 `27,600,982` 字节，SHA256 `5bb2f1d775253ec0916f563f15d2e34f74cfeb59c105c6cc1f5f2aa4a2b2c509`；免安装版 `39,164,928` 字节，SHA256 `9ed6c1adf8b13ec6decc0af8dfeab0fae645b0a0ec06083deadd92251fc2734f`）。当前尚未合并 `main`、尚未推送远端，待用户桌面复验确认。
+- **打包、合并与发布状态**：
+  1. 首测 `2026-11-27-cloud-st-link`（`4cdf82bd8dc6`）后修复保留区无清单空壳目录自愈、Tauri `spawn_blocking` 异步 IO 与附属库按需缩略图（`2b0f58fc4b6b`），消除了启动黑屏转圈。
+  2. 次测发现真实大库下「聊天 / 角色库」仍长时间停在骨架占位框（47 秒未返回），复盘脱敏日志与代码链路后定位并根治三处深层瓶颈（提交 `37185e9`）：① 启动第 5 秒自动回收检查原在 `withVaultMutation` 独占锁内跑串行全盘扫描并在结束时递增 `revision` 清空全库已建索引，现改为先等首屏角色列表就绪、在锁外并发扫描且清理保留区时不冲掉实时索引；② 将 `file-maintenance.ts` 中 `ownedPaths` 与空目录判定两处 $O(N^2)$ 全盘遍历改为 $O(N)$ 预建索引；③ 在 Tauri 原生层新增保持同等根目录边界校验的批量接口（`vault_list_dirs_batch`、`vault_stats_batch`、`vault_read_texts_batch`、`vault_read_story_skeletons_batch` 多线程剥离长聊天正文骨架），并在 `buildIndex` 同步预热角色 `lightCache`，将百卡级大库启动跨进程调用从数千次降至三十余次、切页降至个位数。
+  3. 全量 `verify` 12/12（**344 文件 / 2,757 前端单测**、**Rust 70 + Clippy 零警告**）通过，已重打干净双包 `release/2026-11-28-cloud-st-fast-vault/`（`37185e99c56d`，`dirty: false`，`packaged-not-run`：安装版 `27,637,087` 字节，SHA256 `8e0bd214996d96aa3eef841b059df3cc16d933da4475d1d22e48c000bb9b2de9`；免安装版 `39,351,808` 字节，SHA256 `9dd6e0865f3ebb4f2949cd810f150b792966afcc861794053342cfdc4049ce43`）。当前尚未合并 `main`、尚未推送远端，待用户桌面复验确认。
 - **Android 真机**：无真机环境，本轮仅验证 Web 构建与 `cap sync android` 通过。

@@ -1,8 +1,8 @@
 # ST Explorer 当前状态
 
-## 2026-11-27 云端 SillyTavern 直连伴侣窗口与四路子代理全仓加固已完成并打出新双包（待用户验收）
+## 2026-11-28 云端 SillyTavern 直连伴侣窗口、全仓加固与大库秒开双包已生成（待用户验收）
 - 在分支 `feat/cloud-sillytavern-link` 完成「连接云端 SillyTavern 与独立实机伴侣窗口」（免插件直连 ST 1.12–1.18 原生接口、按连接隔离 Cookie/CSRF 会话池、独立实机窗口一键过盾登录、角色卡／聊天／世界书／预设带写前备份一键推回热刷、右下角悬浮胶囊一键收回新楼层），并经四路独立子代理全仓批判性审查完成 B1–B7 七批次修复（专用 WebView 权限边界、语言无关总结文件名前缀、聊天/世界书/预设/阅读包无损往返、Gemini 思维块过滤与 Anthropic 深度指令保序、多窗驻留锁与编辑器草稿防丢、清理静默吞错、补齐至 5,296 条英文词条）。见[设计方案](../superpowers/specs/2026-11-26-cloud-sillytavern-link-design.md)、[全仓审查汇总](../reviews/2026-11-27-multi-agent-critical-review.md)、[执行记录](2026-11-27-cloud-st-and-critical-review.md)。
-- 完整 `verify` 12/12（343 文件 / 2,753 前端单测、Rust 69 + Clippy 零警告、5,296 英文词条 / 6,287 调用）、无头 `smoke`、`cap sync android`、生产浏览器 E2E 14/14、内嵌酒馆与分屏 E2E 62/62（1 原有跳过）全绿。针对用户首测 `4cdf82bd8dc6` 反馈的附属库卡顿与重启黑屏转圈，已根治保留区空壳目录全盘重扫、Tauri 主线程同步磁盘 IO 与附属库全量 JSON/原图阻塞，并重打干净双包 [2026-11-27-cloud-st-link-fix](../../release/2026-11-27-cloud-st-link-fix/使用与体验更新.md)（源码 `2b0f58fc4b6b`，`dirty: false`，`packaged-not-run`）；尚未合并 `main`、未推送远端，待用户桌面复验。
+- 针对用户真机大库两轮实测反馈（首包黑屏转圈与次包「聊天 / 角色库」长卡占位框），已完成保留区空壳自愈、Tauri 后台线程池异步 IO、**自动回收扫描与角色读取队列彻底解耦（不抢首屏、不锁读门、不冲掉已建索引）**、全盘扫描两处 $O(N^2)$ 改 $O(N)$ 索引、以及**原生批量列目录／查状态／读档案与多线程剥离长聊天正文骨架接口**（冷启动角色档案不再二次重读，切页跨进程调用从上千次压至个位数）。完整 `verify` 12/12（344 文件 / 2,757 前端单测、Rust 70 + Clippy 零警告、5,296 英文词条 / 6,287 调用）全绿，已重打干净双包 [2026-11-28-cloud-st-fast-vault](../../release/2026-11-28-cloud-st-fast-vault/使用与体验更新.md)（源码 `37185e99c56d`，`dirty: false`，`packaged-not-run`）；尚未合并 `main`、未推送远端，待用户桌面复验。
 
 ## 2026-11-26 国际化与公开交付已合入 main、推送远端 CI 并打出新免安装包（待用户验收）
 - 已完成 `F1–F7` 全部补修、去过度防御瘦身及打开故事草稿防冲掉保护（`ba7b570`）：4,984 条英文词条 / 6,016 处调用，统一 `Lorebook`、`Standby`、`Chat styling`，保持内部枚举/标签键/预设导出路径跨语言一致，支持 `?lang=` 深链持久化、零环境变量 `docker compose up` 与 Nginx 全路由安全头。
@@ -21,13 +21,13 @@
 
 更早的 11月14–20日状态已归档：[本轮开始前状态](history/2026-11-26-current-before-international.md)。执行记录与历史交付保留。
 
-更新：2026-11-27，Antigravity。这里是状态页；过程见执行记录，历史见页末索引。
+更新：2026-11-28，Antigravity。这里是状态页；过程见执行记录，历史见页末索引。
 
 ## 分支、版本与交付
 
 - 当前分支：`feat/cloud-sillytavern-link`（基于 `main` `47dd6af` 切出，`origin/main` 未改动）；恢复时核对实际 HEAD/工作区。未合并 `main`、未推送远端、未升版。
 - 应用版本：`0.9.9`，本轮不提升版本号。
-- 最新体验包：[云端酒馆直连与启动自愈提速双包](../../release/2026-11-27-cloud-st-link-fix/使用与体验更新.md)，源码 `2b0f58fc4b6b`，`dirty: false`、`packaged-not-run`（安装版 `27,600,982` 字节，SHA256 `5bb2f1d775253ec0916f563f15d2e34f74cfeb59c105c6cc1f5f2aa4a2b2c509`；免安装版 `39,164,928` 字节，SHA256 `9ed6c1adf8b13ec6decc0af8dfeab0fae645b0a0ec06083deadd92251fc2734f`），待用户桌面复验（已替代同日首包 `4cdf82bd8dc6`）。上一版 `main` 免安装包为 `2026-11-26-i18n-and-delivery`（`ba7b570b4e6f`）。
+- 最新体验包：[云端酒馆直连与大库秒开双包](../../release/2026-11-28-cloud-st-fast-vault/使用与体验更新.md)，源码 `37185e99c56d`，`dirty: false`、`packaged-not-run`（安装版 `27,637,087` 字节，SHA256 `8e0bd214996d96aa3eef841b059df3cc16d933da4475d1d22e48c000bb9b2de9`；免安装版 `39,351,808` 字节，SHA256 `9dd6e0865f3ebb4f2949cd810f150b792966afcc861794053342cfdc4049ce43`），待用户桌面复验（已替代 `2b0f58fc4b6b` 与 `4cdf82bd8dc6`）。上一版 `main` 免安装包为 `2026-11-26-i18n-and-delivery`（`ba7b570b4e6f`）。
 - 本批含 NSIS 安装版与免安装版双包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
 
 ## 现行产品决定
