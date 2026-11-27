@@ -17,10 +17,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useToast } from '@/hooks/use-toast';
 import { guessFileType, TOOL_TYPE_LABELS, type ToolFileType } from '@/lib/file-type-guess';
 import { setPendingToolFile } from '@/lib/tool-handoff';
 import { listCharacterIndex, listStoryIndex, type StoryIndexEntry, type CharacterIndexEntry } from '@/lib/archive-index';
 import { listAssetIndex } from '@/lib/asset-index';
+import { getVaultEpoch } from '@/lib/vault/active';
 import {
   buildEditorStoryPickerItems,
   EDITOR_TOOL_COPY,
@@ -84,6 +86,7 @@ function formatStoryDate(value?: number): string {
 
 const ToolsContent = () => {
   useI18n();
+  const { toast } = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const focus = searchParams.get('focus');
@@ -101,11 +104,13 @@ const ToolsContent = () => {
   const [query, setQuery] = useState('');
 
   const loadData = useCallback(async () => {
+    const epoch = getVaultEpoch();
     setLoading(true);
     setLoadError(null);
     try {
       if (assetFocus === 'worldbook') {
         const items = await listAssetIndex('worldbooks');
+        if (epoch !== getVaultEpoch()) return;
         setAssetItems(items.map((item) => ({
           id: item.id,
           title: item.title,
@@ -117,21 +122,23 @@ const ToolsContent = () => {
         })));
         return;
       }
-      const [stories, cards] = await Promise.all([
+      const [storiesData, cards] = await Promise.all([
         listStoryIndex(),
-        listCharacterIndex().catch(() => []),
+        listCharacterIndex(),
       ]);
-      const sortedStories = [...stories]
+      if (epoch !== getVaultEpoch()) return;
+      const sortedStories = [...storiesData]
         .sort((a, b) => (b.lastViewedAt ?? b.updatedAt) - (a.lastViewedAt ?? a.updatedAt));
       setStories(sortedStories);
       setCharacters(cards);
     } catch (error: unknown) {
+      if (epoch !== getVaultEpoch()) return;
       setAssetItems([]);
       setStories([]);
       setCharacters([]);
       setLoadError(error instanceof Error ? error.message : tr("无法读取归档数据"));
     } finally {
-      setLoading(false);
+      if (epoch === getVaultEpoch()) setLoading(false);
     }
   }, [assetFocus]);
 
@@ -142,12 +149,19 @@ const ToolsContent = () => {
     if (file.name.toLowerCase().endsWith('.json')) {
       try {
         content = await file.text();
-      } catch { /* 读失败按无内容处理 */ }
+      } catch (err) {
+        toast({
+          title: tr("读取文件未成功"),
+          description: err instanceof Error ? err.message : tr("请确认文件未损坏且有读取权限后重新选择"),
+          variant: 'destructive',
+        });
+        return;
+      }
     }
     const guess = guessFileType(file.name, content);
     setPending({ file, guess });
     setChosenType(guess ?? 'chat');
-  }, []);
+  }, [toast]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -190,7 +204,7 @@ const ToolsContent = () => {
   return (
     <AppLayout>
       <div
-        className="relative h-full min-h-0 overflow-hidden px-5 py-4"
+        className="relative h-full min-h-0 overflow-y-auto md:overflow-hidden px-4 sm:px-5 py-4"
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
         onDrop={handleDrop}
@@ -204,8 +218,8 @@ const ToolsContent = () => {
         />
 
         {focusCopy && (
-          <div className="mx-auto flex h-full min-h-0 max-w-6xl flex-nowrap overflow-hidden items-stretch gap-4 animate-fade-in">
-            <aside className="flex min-h-0 basis-[16.5rem] grow-0 shrink-0 flex-col gap-3 rounded-lg border border-[color:var(--border-normal)] bg-elevated p-4">
+          <div className="mx-auto flex h-full min-h-0 max-w-6xl flex-col md:flex-row flex-nowrap md:overflow-hidden items-stretch gap-4 animate-fade-in">
+            <aside className="flex min-h-0 md:basis-[16.5rem] grow-0 shrink-0 flex-col gap-3 rounded-lg border border-[color:var(--border-normal)] bg-elevated p-4">
               <div className="shrink-0">
                 <h1 className="font-serif text-[22px] font-semibold tracking-wide text-[color:var(--text-primary)]">
                   {focusCopy.title}
@@ -230,11 +244,11 @@ const ToolsContent = () => {
             </aside>
 
             <section
-              className="flex min-h-0 min-w-[24rem] flex-1 flex-col overflow-hidden rounded-lg border border-[color:var(--border-normal)] bg-elevated p-4"
+              className="flex min-h-[20rem] md:min-h-0 min-w-0 md:min-w-[24rem] flex-1 flex-col overflow-hidden rounded-lg border border-[color:var(--border-normal)] bg-elevated p-4"
               data-editor-story-picker
               data-editor-focus={focus}
             >
-              <div className="flex shrink-0 items-start justify-between gap-3">
+              <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-serif text-base font-semibold text-[color:var(--text-primary)]">
                     {assetFocus ? tr("选择要编辑的{{v0}}", { v0: focusCopy.title }) : tr("选择要处理的故事")}
@@ -309,12 +323,19 @@ const ToolsContent = () => {
                   <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void loadData()}>{tr("重试")}</Button>
                 </div>
               ) : assetFocus ? (
-                filteredAssetItems.length > 0 ? (
+                loading ? (
+                  <div
+                    data-story-picker-loading
+                    className="mt-3 flex min-h-0 flex-1 flex-col items-center justify-center rounded-lg bg-chrome px-4 py-5 text-center"
+                  >
+                    <p className="text-sm text-[color:var(--text-muted)]">{tr(LOADING_LABEL)}</p>
+                  </div>
+                ) : filteredAssetItems.length > 0 ? (
                   <div
                     data-asset-scroll-region
                     className="mt-3 min-h-0 flex-1 overflow-y-scroll overscroll-contain pr-1 scrollbar-thin"
                   >
-                    <div className="grid grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] gap-2">
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(17rem,100%),1fr))] gap-2">
                     {filteredAssetItems.map((item) => (
                       <button
                         key={item.id}
@@ -353,7 +374,7 @@ const ToolsContent = () => {
                 )
               ) : storyPickerItems.length > 0 ? (
                 <div className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 scrollbar-thin">
-                  <div className="grid grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] gap-2">
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(17rem,100%),1fr))] gap-2">
                   {storyPickerItems.map(({ story, characterName, floorCount, startedAt, endedAt }) => (
                     <button
                       key={story.id}

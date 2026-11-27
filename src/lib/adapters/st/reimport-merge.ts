@@ -1,14 +1,5 @@
 /**
  * 重复导入合并（2.0 阶段4，定稿 5.3①）——纯函数，无 UI/存储依赖。
- *
- * 规则（**无逐条 diff 界面**）：
- * - 楼层按下标对齐（两边都经同一解析器，真系统楼已剔除，序号一致）。
- * - 导入文件多出的新楼直接追加。
- * - 同一楼两边正文不同：ST 新版当正文，STE 编辑版转成该楼 swipe 并标「STE 编辑版」；
- *   保留 STE 侧消息 id（章节/收藏/阅读位置都按 messageId 锚定，不能换）。
- * - 导入文件比现有短：STE 独有楼原样保留，永不删楼。
- * - 元数据（JSONL 首行）以导入文件为准刷新。
- * - 完成后给一句摘要：「新增 20 楼，2 楼有改动已存为 swipe」。
  */
 import { getLocale, tr } from '@/lib/i18n';
 import type { ChatMessage, ChatSession, STMetadata, STRawMessage } from '@/types/chat';
@@ -32,30 +23,77 @@ export interface ReimportMergeResult {
   summary: string;
 }
 
-/**
- * 冲突楼合并：ST 版整条为基底（正文/rawData 都以 ST 为准），
- * 只保留 STE 侧的消息 id，并把 STE 正文追加为一条打了旗标的 swipe。
- * 特例：STE 正文本来就在导入楼的候选池里（用户只是切了 swipe，不是编辑）——
- * 不重复存，改为在 ST 新数据上保留 STE 的选中。
- */
+function stripLocalRuntimeMetadata(meta?: STMetadata): Record<string, unknown> | undefined {
+  if (!meta) return undefined;
+  const clone = { ...(meta as Record<string, unknown>) };
+  delete clone.ste_catalog;
+  delete clone.ste_recovery;
+  return clone;
+}
+
+function mergeMetadataPreservingLocal(current?: STMetadata, imported?: STMetadata): STMetadata | undefined {
+  if (!imported) return current;
+  const next: Record<string, unknown> = { ...(imported as Record<string, unknown>) };
+  const curObj = current as Record<string, unknown> | undefined;
+  if (curObj?.ste_catalog !== undefined && next.ste_catalog === undefined) {
+    next.ste_catalog = structuredClone(curObj.ste_catalog);
+  }
+  if (curObj?.ste_recovery !== undefined && next.ste_recovery === undefined) {
+    next.ste_recovery = structuredClone(curObj.ste_recovery);
+  }
+  return next as STMetadata;
+}
+
+function mergeSameContentFloor(cur: ChatMessage, imp: ChatMessage): { msg: ChatMessage; updated: boolean } {
+  const curSwipes = Array.isArray(cur.rawData?.swipes) ? cur.rawData!.swipes : [];
+  const impSwipes = Array.isArray(imp.rawData?.swipes) ? imp.rawData!.swipes : [];
+  const hiddenDiffers = imp.rawData?.is_system !== undefined && Boolean(cur.hidden) !== Boolean(imp.hidden);
+  const swipesChanged = impSwipes.length > 0 && JSON.stringify(curSwipes) !== JSON.stringify(impSwipes);
+  if (!swipesChanged && !hiddenDiffers) {
+    return { msg: cur, updated: false };
+  }
+  const nextRaw: STRawMessage = {
+    ...(cur.rawData ?? {}),
+    ...(imp.rawData ?? {}),
+    mes: cur.content,
+  };
+  return {
+    msg: {
+      ...cur,
+      ...(hiddenDiffers ? { hidden: imp.hidden } : {}),
+      rawData: nextRaw,
+    },
+    updated: true,
+  };
+}
+
 function mergeConflictFloor(cur: ChatMessage, imp: ChatMessage): { msg: ChatMessage; swipeAdded: boolean } {
   const raw: STRawMessage = imp.rawData ? { ...imp.rawData } : { mes: imp.content };
   const steText = cur.content;
-  const existing = Array.isArray(raw.swipes) ? (raw.swipes as string[]) : null;
+  const existing = Array.isArray(raw.swipes) && raw.swipes.length > 0 ? (raw.swipes as string[]) : null;
 
   const k = existing ? existing.indexOf(steText) : -1;
   if (k >= 0) {
     raw.swipe_id = k;
     raw.mes = steText;
     return {
-      msg: { ...imp, id: cur.id, content: steText, timestamp: cur.timestamp, rawData: raw },
+      msg: {
+        ...imp,
+        id: cur.id,
+        content: steText,
+        timestamp: cur.timestamp,
+        hidden: imp.rawData?.is_system !== undefined ? imp.hidden : cur.hidden,
+        rawData: raw,
+      },
       swipeAdded: false,
     };
   }
 
-  // 无候选池的楼先以 ST 正文起池（swipe_id 指向它，正文仍是 ST 版）
+  // 无候选池（或空数组 []）的楼先以 ST 正文起池（swipe_id 指向 0，正文仍是 ST 版）
   const swipes = existing ? [...existing] : [imp.content];
-  if (!existing) raw.swipe_id = 0;
+  if (!existing || typeof raw.swipe_id !== 'number' || raw.swipe_id < 0 || raw.swipe_id >= swipes.length) {
+    raw.swipe_id = 0;
+  }
   const info = Array.isArray(raw.swipe_info) ? [...raw.swipe_info] : [];
   while (info.length < swipes.length) info.push({});
   swipes.push(steText);
@@ -65,14 +103,17 @@ function mergeConflictFloor(cur: ChatMessage, imp: ChatMessage): { msg: ChatMess
   });
   raw.swipes = swipes;
   raw.swipe_info = info;
-  return { msg: { ...imp, id: cur.id, rawData: raw }, swipeAdded: true };
+  return {
+    msg: {
+      ...imp,
+      id: cur.id,
+      hidden: imp.rawData?.is_system !== undefined ? imp.hidden : cur.hidden,
+      rawData: raw,
+    },
+    swipeAdded: true,
+  };
 }
 
-/**
- * 把同一故事的 ST 聊天文件再次导入，合并进现有脉络。
- * current = STE 里的当前会话；imported = parseJsonl/parseJson 的解析结果。
- * 标题与角色/用户名保留 STE 侧（用户可能已改名）。
- */
 export function mergeReimport(
   current: ChatSession,
   imported: { messages: ChatMessage[]; metadata?: STMetadata },
@@ -84,10 +125,13 @@ export function mergeReimport(
   const merged: ChatMessage[] = [];
   let conflicted = 0;
   let swipesAdded = 0;
+  let sameFloorUpdated = 0;
 
   for (let i = 0; i < shared; i++) {
     if (cur[i].content === imp[i].content) {
-      merged.push(cur[i]);
+      const { msg, updated } = mergeSameContentFloor(cur[i], imp[i]);
+      merged.push(msg);
+      if (updated) sameFloorUpdated++;
       continue;
     }
     const { msg, swipeAdded } = mergeConflictFloor(cur[i], imp[i]);
@@ -103,22 +147,25 @@ export function mergeReimport(
 
   const metadataChanged =
     imported.metadata !== undefined &&
-    JSON.stringify(imported.metadata) !== JSON.stringify(current.rawMetadata);
-  const changed = added > 0 || conflicted > 0 || metadataChanged;
+    JSON.stringify(stripLocalRuntimeMetadata(imported.metadata)) !==
+      JSON.stringify(stripLocalRuntimeMetadata(current.rawMetadata));
+  const changed = added > 0 || conflicted > 0 || sameFloorUpdated > 0 || metadataChanged;
 
   const parts: string[] = [];
   if (added > 0) parts.push(tr("新增 {{v0}} 楼", { v0: added }));
   if (swipesAdded > 0) parts.push(tr("{{v0}} 楼有改动已存为 swipe", { v0: swipesAdded }));
-  const selectionKept = conflicted - swipesAdded;
+  const selectionKept = conflicted - swipesAdded + sameFloorUpdated;
   if (selectionKept > 0) parts.push(tr("{{v0}} 楼候选池已更新", { v0: selectionKept }));
   if (keptExtra > 0) parts.push(tr("STE 独有 {{v0}} 楼已保留", { v0: keptExtra }));
-  if (parts.length === 0) parts.push(metadataChanged ? tr("楼层一致，已刷新元数据") : tr("与导入文件一致，没有变化"));
+  if (parts.length === 0) {
+    parts.push(metadataChanged ? tr("楼层没有新增，已同步对话设置信息") : tr("与导入文件一致，没有变化"));
+  }
 
   const session: ChatSession = changed
     ? {
         ...current,
         messages: merged,
-        rawMetadata: imported.metadata ?? current.rawMetadata,
+        rawMetadata: mergeMetadataPreservingLocal(current.rawMetadata, imported.metadata),
       }
     : current;
 

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { getVaultEpoch } from '@/lib/vault/active';
+import * as tauriFs from '@/lib/vault/tauri-fs';
+import { isTauri } from '@/lib/vault/tauri-fs';
 import './frame';
 
 export type TavernWindowMode = 'detached' | 'inline';
@@ -77,6 +79,17 @@ export function getRoleplaySessionSnapshot(): RoleplaySessionSnapshot {
 
 export function useRoleplaySessionState(): RoleplaySessionSnapshot {
   return useSyncExternalStore(subscribeRoleplaySession, getRoleplaySessionSnapshot, getRoleplaySessionSnapshot);
+}
+
+/**
+ * 判断某篇故事当前是否正由酒馆会话持有（无论独立窗口、页内游玩、后台驻留还是关闭落盘中）。
+ */
+export function isStoryOpenInRoleplay(
+  state: RoleplaySessionSnapshot,
+  storyId: string | null | undefined,
+): boolean {
+  if (!storyId || !state.openChat) return false;
+  return state.openChat.id === storyId && state.openChat.epoch === getVaultEpoch();
 }
 
 export function getPreferredTavernWindowMode(): TavernWindowMode {
@@ -257,10 +270,15 @@ export function preopenDetachedTavernWindow(forceDetached = false): DetachedWind
         if (flush) {
           void flush()
             .then(() => {
-              if (!snapshot.detached && snapshot.openChat === closingChat) updateSnapshot({ openChat: null, closing: false });
+              if (!snapshot.detached && snapshot.openChat === closingChat) {
+                updateSnapshot({ openChat: null, closing: false });
+              }
             })
             .catch((err) => {
               console.warn('[detached-window] 关闭独立酒馆窗口时保存未完成，已在主窗口保留恢复入口:', err);
+              if (!snapshot.detached && snapshot.openChat === closingChat) {
+                updateSnapshot({ closing: false });
+              }
             });
         } else {
           updateSnapshot({ openChat: null, closing: false });
@@ -326,6 +344,30 @@ export async function flushAndCloseDetachedWindow(): Promise<void> {
   const flush = closeFlushHandler;
   if (flush) await flush();
   closeDetachedTavernWindow();
+}
+
+/**
+ * 切换文件库并重载应用前：先确认没有正在生成的回复，冲刷当前酒馆会话草稿，并清理独立酒馆/云酒馆子窗口。
+ */
+export async function prepareRoleplayForVaultSwitch(): Promise<void> {
+  if (snapshot.openChat) {
+    if (snapshot.generating) {
+      throw new Error('当前还有酒馆对话正在生成回复，请先停止生成或关闭对话后再切换文件库');
+    }
+    const flush = closeFlushHandler;
+    if (flush) await flush();
+    if (!closeDetachedTavernWindow()) {
+      throw new Error('独立酒馆窗口尚未关闭，请先保存并关闭窗口后再切换文件库');
+    }
+    setRoleplayOpenChat(null);
+  }
+  if (isTauri()) {
+    try {
+      if (typeof tauriFs.cleanupOrphanSubwindows === 'function') {
+        await tauriFs.cleanupOrphanSubwindows().catch(() => 0);
+      }
+    } catch { /* 测试环境局部 mock tauri-fs 时安全忽略 */ }
+  }
 }
 
 export function launchRoleplayTarget(params: {

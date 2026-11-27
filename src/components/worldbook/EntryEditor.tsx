@@ -35,12 +35,12 @@ function TagInput({ tags, onChange, dashed = false, placeholder = '' }: {
   const [bulkText, setBulkText] = useState('');
 
   const addTags = (raw: string) => {
-    const newTags = raw.split(',').map(t => t.trim()).filter(t => t && !tags.includes(t));
+    const newTags = raw.split(/[,，]/).map(t => t.trim()).filter(t => t && !tags.includes(t));
     if (newTags.length) onChange([...tags, ...newTags]);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
       e.preventDefault();
       addTags(input);
       setInput('');
@@ -55,7 +55,7 @@ function TagInput({ tags, onChange, dashed = false, placeholder = '' }: {
   const applyBulk = () => {
     // 整体替换：逗号分隔、去空、去重、保序
     const next: string[] = [];
-    for (const t of bulkText.split(',').map(s => s.trim()).filter(Boolean)) {
+    for (const t of bulkText.split(/[,，]/).map(s => s.trim()).filter(Boolean)) {
       if (!next.includes(t)) next.push(t);
     }
     onChange(next);
@@ -88,12 +88,21 @@ function TagInput({ tags, onChange, dashed = false, placeholder = '' }: {
           <Badge
             key={i}
             variant={dashed ? 'outline' : 'secondary'}
-            className={`text-xs cursor-pointer ${dashed ? 'border-dashed' : ''}`}
-            onClick={() => onChange(tags.filter((_, idx) => idx !== i))}
+            className={`text-xs gap-1 font-normal ${dashed ? 'border-dashed' : ''}`}
+            aria-hidden={false}
           >
-            {t}
-            <X className="w-3 h-3 ml-1" />
+            <span>{t}</span>
+            <button
+              type="button"
+              aria-label={tr("移除关键词 {{v0}}", { v0: t })}
+              onClick={() => onChange(tags.filter((_, idx) => idx !== i))}
+              className="tap-target inline-flex items-center justify-center rounded-sm hover:text-destructive"
+            >
+              <X className="w-3 h-3" />
+            </button>
           </Badge>
+
+
         ))}
         {tags.length > 0 && (
           <button

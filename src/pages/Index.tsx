@@ -70,7 +70,9 @@ import { getVaultEpoch } from '@/lib/vault/active';
 import { subscribeRecordChanges } from '@/lib/repo/changes';
 import { preloadRoleplayPage } from '@/components/roleplay/RoleplayWorkspace';
 import {
+  buildPlayPath,
   focusDetachedTavernWindow,
+  isStoryOpenInRoleplay,
   launchRoleplayTarget,
   reserveDetachedWindowForAsyncAction,
   useRoleplaySessionState,
@@ -122,7 +124,7 @@ const Index = () => {
   const [handoffFile] = useState<File | null>(() => takePendingToolFile('chat'));
 
   const isLiveInDetachedTavern = Boolean(
-    currentStoryId && (roleplaySession.detached || roleplaySession.closing) && roleplaySession.openChat?.id === currentStoryId,
+    isStoryOpenInRoleplay(roleplaySession, currentStoryId),
   );
   const wasDetached = useRef(false);
   const syncBarrier = useRef(false);
@@ -425,7 +427,15 @@ const Index = () => {
     }
   };
 
-  const handleReset = () => {
+  const handleReset = async (options?: { skipPersist?: boolean }) => {
+    if (!options?.skipPersist && currentStoryId && !isLiveInDetachedTavern) {
+      try {
+        await persistCurrentStory();
+      } catch {
+        toast({ title: tr("当前故事尚未保存成功，暂未清空工作台"), variant: 'destructive' });
+        return;
+      }
+    }
     savedDraft.current = undefined;
     setLoadedStory(null);
     setCurrentBranchId(null);
@@ -486,7 +496,8 @@ const Index = () => {
   const runContinuePlay = async () => {
     if (!currentStoryId) return;
     if (isLiveInDetachedTavern) {
-      focusDetachedTavernWindow();
+      if (roleplaySession.detached) focusDetachedTavernWindow();
+      else navigate(buildPlayPath(currentStoryId, roleplaySession.openChat?.branchId, roleplaySession.openChat?.fromChats));
       return;
     }
     if (playBusyRef.current) return;
@@ -529,7 +540,7 @@ const Index = () => {
     const deleted = await executeDeleteAction(async () => {
       await deleteArchiveStory(target.id, options);
       setAllStories((current) => current.filter((story) => story.id !== target.id));
-      if (target.id === currentStoryId) handleReset();
+      if (target.id === currentStoryId) void handleReset({ skipPersist: true });
     }, {
       onSuccess: () => toast({ title: tr("已删除暂存故事「{{v0}}」", { v0: target.title }) }),
       onFailure: () => toast({ title: tr("删除暂存故事失败"), variant: 'destructive' }),
@@ -685,9 +696,9 @@ const Index = () => {
               data-detached-sync-banner
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[color:var(--brand-hairline)] bg-[var(--brand-active-bg)] px-4 py-2 text-xs text-[color:var(--text-primary)]"
             >
-              <span>{tr("当前故事正在独立酒馆窗口对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）")}</span>
-              <Button variant="outline" size="sm" className="px-2.5 text-xs" onClick={() => { focusDetachedTavernWindow(); }}>
-                <ExternalLink className="w-3.5 h-3.5 mr-1" />{tr("聚焦酒馆窗口")}</Button>
+              <span>{roleplaySession.detached ? tr("当前故事正在独立酒馆窗口对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）") : tr("当前故事正在后台酒馆对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）")}</span>
+              <Button variant="outline" size="sm" className="px-2.5 text-xs" onClick={() => { if (roleplaySession.detached) focusDetachedTavernWindow(); else if (currentStoryId) navigate(buildPlayPath(currentStoryId, roleplaySession.openChat?.branchId, roleplaySession.openChat?.fromChats)); }}>
+                <ExternalLink className="w-3.5 h-3.5 mr-1" />{roleplaySession.detached ? tr("聚焦酒馆窗口") : tr("返回酒馆对话")}</Button>
             </div>
           )}
           {/* 工作态不再放最近故事栏（用户拍板：只在导入前需要）；切故事走全局菜单/窄工具栏 */}
@@ -712,7 +723,7 @@ const Index = () => {
               onSettingsChange={setSettings}
               onFloorChange={handleFloorChange}
               initialFloor={restoreFloor}
-              onReset={handleReset}
+              onReset={() => { void handleReset(); }}
               titleBadge={
                 <div className="inline-flex items-center gap-1.5 flex-wrap">
                   {boundCharacterId ? (
@@ -776,7 +787,7 @@ const Index = () => {
                       title={tr("接着当前剧情进入酒馆继续聊")}
                     >
                       <MessageSquare className="w-4 h-4 mr-1.5" />
-                      {isLiveInDetachedTavern ? tr("聚焦酒馆") : tr("继续聊天")}
+                      {isLiveInDetachedTavern ? (roleplaySession.detached ? tr("聚焦酒馆") : tr("返回酒馆对话")) : tr("继续聊天")}
                     </Button>
                   )}
                   <Button variant="outline" size="sm" onClick={handleOpenNovel} title={tr("小说视图：拆句重排+用户楼层弱化/隐藏+场景分隔（Esc 退出）")}>

@@ -18,7 +18,8 @@ interface TextFileExportInput {
 }
 
 function safeMarkdownName(value: string): string {
-  const safe = value.trim().replace(/[/:*?"<>|]/g, '_') || '导出内容';
+  const withoutCtrl = Array.from(value.trim(), (ch) => (ch.charCodeAt(0) < 32 ? '_' : ch)).join('');
+  const safe = withoutCtrl.replace(/[\\/:*?"<>|]/g, '_') || '导出内容';
   return safe.toLocaleLowerCase().endsWith('.md') ? safe : `${safe}.md`;
 }
 

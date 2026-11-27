@@ -10,6 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 
 mod st_backup_import;
 mod st_import_cleanup;
+mod cloud_tavern;
 mod diagnostics;
 mod environment;
 mod library_lease;
@@ -247,7 +248,7 @@ fn list_dir_impl(path: &Path) -> Result<Vec<DirEntryInfo>, String> {
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        let is_symlink = meta.file_type().is_symlink();
+        let is_symlink = meta.file_type().is_symlink() || is_reparse_point(&meta);
         let modified_at = meta
             .modified()
             .ok()
@@ -526,7 +527,7 @@ fn config_get_impl(config_dir: &Path, key: &str) -> Result<Option<serde_json::Va
 /// 所以能任意写 config.json 就等于能写 `vaultRoot: "C:\\"`，重启后拿到持久全盘读写。
 /// 目前 webview 里没有已知注入点（全仓无 dangerouslySetInnerHTML），这条是备而不用。
 /// 新增配置项时要同步加到这里，否则写入会在客户端上直接失败。
-const CONFIG_WRITABLE_KEYS: [&str; 7] = [
+const CONFIG_WRITABLE_KEYS: [&str; 10] = [
     "stRoot",             // ST 根目录
     "vaultRoot",          // 当前库根目录
     "vaultRegistry",      // 多库注册表
@@ -534,6 +535,9 @@ const CONFIG_WRITABLE_KEYS: [&str; 7] = [
     "apiActiveProfile",   // 当前启用的配置档 id：共享槽
     "apiProfilesByVault", // 按库独立的 API 配置槽 { 库id: { profiles, active } }
     "apiScopeByVault",    // 每个库用共享还是独立配置 { 库id: "shared" | "vault" }
+    "stCloudConnections", // 云端/远程 SillyTavern 连接列表（不含密码）
+    "stActiveCloudId",    // 当前选中的云酒馆连接 id
+    "stCloudCredentials", // 云酒馆登录凭据（仅存本机系统配置目录，不进文件库）
 ];
 
 #[cfg(test)]
@@ -543,6 +547,26 @@ fn config_set_impl(config_dir: &Path, key: &str, value: serde_json::Value) -> Re
     }
     let _lock = lock_config(config_dir)?;
     config_set_unlocked(config_dir, key, value)
+}
+
+fn config_set_batch_unlocked(
+    config_dir: &Path,
+    entries: &HashMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    let file = config_file(config_dir);
+    let mut map = if file.exists() {
+        parse_config_object(&read_config_text(&file)?)?
+    } else {
+        serde_json::json!({})
+    };
+    let obj = map
+        .as_object_mut()
+        .ok_or_else(|| format!("{CONFIG_INVALID_PREFIX}配置文件根不是对象"))?;
+    for (k, v) in entries {
+        obj.insert(k.clone(), v.clone());
+    }
+    let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+    write_bytes_atomic(&file, text.as_bytes())
 }
 
 fn config_set_unlocked(config_dir: &Path, key: &str, value: serde_json::Value) -> Result<(), String> {
@@ -685,9 +709,23 @@ fn authorized_read_absolute_path(roots: &AuthorizedRoots, path: &str) -> Result<
         return Err(format!("绝对路径无效: {path}"));
     }
     let metadata =
-        fs::symlink_metadata(requested).map_err(|e| format!("读取文件路径失败 {path}: {e}"))?;
+        fs::symlink_metadata(requested).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                if let Some(parent) = requested.parent() {
+                    if let Ok(canon_parent) = fs::canonicalize(parent) {
+                        if roots.ensure_contains(&canon_parent).is_ok() {
+                            return format!("STE_ABS_NOT_FOUND:读取文件路径失败 {path}: {e}");
+                        }
+                    }
+                }
+            }
+            format!("读取文件路径失败 {path}: {e}")
+        })?;
     if metadata.file_type().is_symlink() {
         return Err(format!("拒绝访问符号链接: {path}"));
+    }
+    if is_reparse_point(&metadata) {
+        return Err(format!("拒绝访问重解析点: {path}"));
     }
     let canonical =
         fs::canonicalize(requested).map_err(|e| format!("解析文件路径失败 {path}: {e}"))?;
@@ -802,6 +840,20 @@ fn config_set_authorized(roots: &AuthorizedRoots, config_dir: &Path, key: &str, 
         if !existing && !roots.has_grant(path, *source)? { return Err("新增目录必须先通过系统目录选择器授权".into()); }
     }
     config_set_unlocked(config_dir, key, value)?;
+    if key == "vaultRoot" {
+        let active_vault = next
+            .get("vaultRoot")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if let Ok(mut state) = roots.state.lock() {
+            state.library_locks.retain(|locked_root, _| {
+                active_vault
+                    .as_ref()
+                    .is_some_and(|active| same_root(locked_root, active))
+            });
+        }
+    }
     for (path, source) in before {
         if !after.iter().any(|(next, role)| *role == source && same_root(&path, next)) { roots.revoke(&path)?; }
     }
@@ -974,7 +1026,7 @@ fn vault_open_path(
             validate_external_open(&target)?;
             // with 传 None = 系统默认关联程序；不指定程序名，免得替用户挑
             app.opener()
-                .open_path(target.to_string_lossy(), None::<&str>)
+                .open_path(simplified_for_frontend(&target), None::<&str>)
                 .map_err(|e| format!("调用外部程序失败 {}: {e}", target.display()))
         }
     })
@@ -1313,6 +1365,53 @@ fn config_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> R
 }
 
 #[tauri::command]
+fn config_set_batch(
+    app: tauri::AppHandle,
+    entries: HashMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    diagnostics::command("config_set_batch", None, || {
+        for key in entries.keys() {
+            if !CONFIG_WRITABLE_KEYS.contains(&key.as_str()) {
+                return Err(format!("拒绝写入未知配置项: {key}"));
+            }
+            if ["vaultRoot", "stRoot", "vaultRegistry"].contains(&key.as_str()) {
+                return Err(format!("目录授权项请使用独立写入接口: {key}"));
+            }
+        }
+        let config_dir = app_config_dir(&app)?;
+        let _lock = lock_config(&config_dir)?;
+        config_set_batch_unlocked(&config_dir, &entries)?;
+        for (key, value) in &entries {
+            diagnostics::config_result(key, diagnostics::value_count(value), true);
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn cleanup_orphan_subwindows(
+    caller: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, cloud_tavern::CloudTavernHub>,
+) -> Result<(), String> {
+    diagnostics::command("cleanup_orphan_subwindows", None, || {
+        if caller.label() != "main" {
+            return Err("拒绝非主窗口清理子窗口".into());
+        }
+        let _ = hub.clear_and_abort("主窗口重载或切换文件库，已关闭伴侣窗口");
+        for (win_label, win) in app.webview_windows() {
+            if win_label.starts_with("tavern-detached-")
+                || win_label == cloud_tavern::CLOUD_WINDOW_PREFIX
+                || win_label.starts_with(&format!("{}-", cloud_tavern::CLOUD_WINDOW_PREFIX))
+            {
+                let _ = win.destroy();
+            }
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
 fn config_repair(app: tauri::AppHandle) -> Result<Option<String>, String> {
     diagnostics::command("config_repair", None, || {
         let directory = app_config_dir(&app)?;
@@ -1373,6 +1472,7 @@ pub fn run() {
             }
             app.manage(roots);
             app.manage(st_backup_import::ImportCancel::default());
+            app.manage(cloud_tavern::CloudTavernHub::default());
             std::thread::spawn(st_import_cleanup::cleanup_stale_imports);
             if let Some(main_cfg) = app.config().app.windows.first() {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1454,10 +1554,18 @@ pub fn run() {
             vault_pick_authorized_directory,
             config_get,
             config_set,
+            config_set_batch,
             config_repair,
+            cleanup_orphan_subwindows,
             st_backup_import::prepare_st_backup_import,
             st_backup_import::cancel_st_backup_import,
-            st_backup_import::cleanup_st_backup_import
+            st_backup_import::cleanup_st_backup_import,
+            cloud_tavern::cloud_tavern_open,
+            cloud_tavern::cloud_tavern_close,
+            cloud_tavern::cloud_tavern_status,
+            cloud_tavern::cloud_tavern_command,
+            cloud_tavern::cloud_tavern_http_request,
+            cloud_tavern::cloud_tavern_reset_http_session
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1470,7 +1578,10 @@ pub fn run() {
         {
             if label == "main" {
                 for (win_label, win) in app_handle.webview_windows() {
-                    if win_label.starts_with("tavern-detached-") {
+                    if win_label.starts_with("tavern-detached-")
+                        || win_label == cloud_tavern::CLOUD_WINDOW_PREFIX
+                        || win_label.starts_with(&format!("{}-", cloud_tavern::CLOUD_WINDOW_PREFIX))
+                    {
                         let _ = win.destroy();
                     }
                 }
@@ -2050,6 +2161,9 @@ mod tests {
             "apiActiveProfile",
             "apiProfilesByVault",
             "apiScopeByVault",
+            "stCloudConnections",
+            "stActiveCloudId",
+            "stCloudCredentials",
         ] {
             config_set_impl(&root, key, serde_json::json!("v"))
                 .unwrap_or_else(|e| panic!("{key} 应当可写: {e}"));
@@ -2063,7 +2177,7 @@ mod tests {
             );
         }
         // 「恰好」是双向的：白名单里也不该有前端根本不写、白放开的键。
-        assert_eq!(CONFIG_WRITABLE_KEYS.len(), 7, "白名单增删后请同步上面的清单");
+        assert_eq!(CONFIG_WRITABLE_KEYS.len(), 10, "白名单增删后请同步上面的清单");
         let _ = fs::remove_dir_all(&root);
     }
 

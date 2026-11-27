@@ -4,7 +4,7 @@ import { CompletionWarning } from '@/components/ai-tools/CompletionWarning';
 import { isLLMConfigured, isLLMCancelled } from '@/lib/llm';
 import { getBuiltinPromptDefault, getBuiltinPrompt, formatBuiltinPrompt, saveBuiltinPrompt, resetBuiltinPrompt } from '@/lib/builtin-prompts';
 import { useBuiltinPrompt } from '@/hooks/use-builtin-prompt';
-import { useMemo, useState, useEffect, useRef, useCallback  } from 'react';
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { Sparkles, Loader2, StopCircle, Wand2, FileWarning, Pencil, RotateCcw } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,7 @@ import { loadAPIConfig } from '@/components/ai-tools';
 import { callOpenAIMessages } from '@/lib/llm';
 import { ApiStatusLine } from '@/components/ai-tools/ApiStatusLine';
 import { FloorRangePicker } from '@/components/summary/FloorRangePicker';
+import { extractFirstJson } from '@/lib/character-ai';
 import { floorsToText } from '@/lib/story-tree-ai';
 import { loadActiveSession } from '@/lib/session-storage';
 import { parseWorldBook } from '@/types/worldbook';
@@ -30,13 +31,13 @@ interface Props {
 /** 增量更新默认提示词：在"提取世界书"基础上强调"只输出新设定、不重复已有条目"。可在弹窗内查看编辑。 */
 export const DEFAULT_WB_UPDATE_PROMPT = getBuiltinPromptDefault('worldbook.update');
 
-
 export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }: Props) {
   useI18n();
   const { toast } = useToast();
   const [truncated, setTruncated] = useState(false);
   const [session, setSession] = useState<ChatSession | null>(null);
   const [sessionLoaded, setSessionLoaded] = useState(false);
+  const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
   const [floorStart, setFloorStart] = useState(0);
   const [floorEnd, setFloorEnd] = useState(0);
   const savedPrompt = useBuiltinPrompt('worldbook.update');
@@ -46,9 +47,16 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
   const [output, setOutput] = useState('');
   const abortRef = useRef<AbortController | null>(null);
 
-  // 与设置页共用已保存的提示词，重新打开时读取最新版本
+  useEffect(() => () => {
+    abortRef.current?.abort();
+  }, []);
+
   useEffect(() => {
-    if (open) setCustomPrompt(savedPrompt);
+    if (!open) {
+      abortRef.current?.abort();
+      return;
+    }
+    setCustomPrompt(savedPrompt);
   }, [open, savedPrompt]);
 
   const handlePromptChange = (v: string) => {
@@ -68,20 +76,29 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
     } catch (err) { toast({ title: tr("恢复失败"), description: String(err), variant: 'destructive' }); }
   };
 
-  // 打开时载入活跃聊天（API 配置统一在 AI 工具页维护，生成时即时读取）
-  useEffect(() => {
-    if (!open) return;
-    setOutput('');
-    setTruncated(false);
-    loadActiveSession().then((s) => {
+  const reloadSession = useCallback(async () => {
+    setSessionLoadError(null);
+    setSessionLoaded(false);
+    try {
+      const s = await loadActiveSession();
       setSession(s);
       setSessionLoaded(true);
       if (s) {
         setFloorStart(0);
         setFloorEnd(Math.max(0, s.messages.length - 1));
       }
-    }).catch(() => setSessionLoaded(true));
-  }, [open]);
+    } catch (err) {
+      setSessionLoaded(true);
+      setSessionLoadError(err instanceof Error ? err.message : tr("读取活跃聊天记录失败"));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setOutput('');
+    setTruncated(false);
+    void reloadSession();
+  }, [open, reloadSession]);
 
   const floorCount = useMemo(
     () => (session ? Math.max(0, Math.min(floorEnd, session.messages.length - 1) - Math.max(0, floorStart) + 1) : 0),
@@ -97,7 +114,7 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
   }, [existingEntries]);
 
   const handleGenerate = useCallback(async () => {
-    const config = loadAPIConfig(); // 生成时即时读取（配置在 AI 工具页维护）
+    const config = loadAPIConfig();
     if (!isLLMConfigured(config)) {
       toast({ title: tr("请先配置接口地址和模型"), description: tr("前往「AI 配置」页配置后回来生成"), variant: 'destructive' });
       return;
@@ -140,9 +157,8 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
   const parsed = useMemo(() => {
     if (!output) return null;
     try {
-      const jsonStr = output.replace(/^```json?\s*\n?/m, '').replace(/\n?```\s*$/m, '').trim();
-      const json = JSON.parse(jsonStr);
-      if (!json || typeof json !== 'object' || !json.entries) return null;
+      const json = extractFirstJson(output) as Record<string, unknown> | null;
+      if (!json || typeof json !== 'object' || Array.isArray(json) || !json.entries) return null;
       const wb = parseWorldBook(json);
       return { wb, count: Object.keys(wb.entries).length };
     } catch {
@@ -174,8 +190,13 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
 
           <ApiStatusLine />
 
-          {/* 无活跃聊天 */}
-          {sessionLoaded && !session && (
+          {sessionLoadError ? (
+            <div role="alert" className="flex flex-col items-center gap-2 py-8 text-center">
+              <FileWarning className="w-8 h-8 text-destructive" />
+              <p className="text-sm text-destructive">{tr("读取活跃聊天未成功：{{v0}}", { v0: sessionLoadError })}</p>
+              <Button variant="outline" size="sm" onClick={() => void reloadSession()}>{tr("重试")}</Button>
+            </div>
+          ) : sessionLoaded && !session && (
             <div className="flex flex-col items-center gap-2 py-10 text-center text-muted-foreground">
               <FileWarning className="w-8 h-8" />
               <p className="text-sm">{tr("没有正在编辑的聊天记录。")}</p>
@@ -196,7 +217,8 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
               {/* 提示词查看/编辑 */}
               <div className="space-y-1">
                 <button
-                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  type="button"
+                  className="tap-target flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
                   onClick={() => setPromptOpen((o) => !o)}
                 >
                   <Pencil className="w-3 h-3" />
@@ -219,7 +241,7 @@ export function AIUpdateDialog({ open, onOpenChange, existingEntries, onAppend }
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {!loading ? (
                   <Button onClick={handleGenerate} className="gap-1.5" disabled={floorCount === 0}>
                     <Wand2 className="w-4 h-4" />{tr(" 生成新条目（{{v0}} 楼）", { v0: floorCount })}</Button>

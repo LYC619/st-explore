@@ -100,10 +100,6 @@ export interface PickedChatFile {
 /**
  * 客户端原生「选一个聊天文件」；网页版和 Android 客户端返回 null，
  * 由调用方回退到隐藏 <input type=file>。
- *
- * TODO(capacitor): Android 上隐藏 input 其实能用（系统文件选择器会弹），
- * 所以这条回退是通的，不必急着接 @capacitor/filesystem。真要改的是导入之后往哪写
- * ——那部分卡在库后端上，见 vault/bootstrap.ts 的 TODO。
  */
 export async function pickChatFile(): Promise<PickedChatFile | null> {
   if (!isTauri()) return null;
@@ -152,8 +148,20 @@ export async function setAppConfig(key: string, value: unknown): Promise<void> {
   await mutateAppConfig('config_set', { key, value });
 }
 
+export async function setAppConfigBatch(entries: Record<string, unknown>): Promise<void> {
+  await mutateAppConfig('config_set_batch', { entries });
+}
+
+export async function cleanupOrphanSubwindows(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('cleanup_orphan_subwindows');
+}
+
 /** The mirror retains failed edits; surface lock contention even when its caller catches the rejection. */
-async function mutateAppConfig<T>(command: 'config_set' | 'config_repair', args?: Record<string, unknown>): Promise<T> {
+async function mutateAppConfig<T>(
+  command: 'config_set' | 'config_set_batch' | 'config_repair',
+  args?: Record<string, unknown>,
+): Promise<T> {
   try { return await invoke<T>(command, args); }
   catch (error) {
     if (String(error).includes('STE_CONFIG_LOCK_TIMEOUT:')) {
@@ -200,12 +208,6 @@ interface RawExtractProgress {
   label: string;
 }
 
-/**
- * 选择并解压一个 SillyTavern zip；返回只在本次导入期间有效的临时根目录。
- *
- * 用户在文件对话框点取消、或解压中途点取消，都返回 null —— 两种都是用户主动收场，
- * 不该弹错误提示。解压半截的临时目录由 Rust 侧清掉。
- */
 let backupPreparation: Promise<unknown> = Promise.resolve();
 const pendingBackupCleanup = new Set<string>();
 const backupCleanupInFlight = new Map<string, Promise<void>>();
@@ -237,7 +239,6 @@ async function prepareSTBackupImport(controls: STImportControls): Promise<Prepar
       });
     };
   }
-  // 取消要能打断已经在跑的解压：置 Rust 侧旗标，解压循环下一条就退出。
   let cancellation: Promise<unknown> | undefined;
   const abort = () => {
     cancellation ??= invoke('cancel_st_backup_import').catch(() => {});

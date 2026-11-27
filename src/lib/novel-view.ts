@@ -519,7 +519,7 @@ export function buildChapterSuggestMessages(input: ChapterSuggestInput): ChatCom
   const probes: string[] = [];
   for (let i = 0; i < total; i += step) {
     const m = session.messages[i];
-    if (!m || m.role === 'system') continue;
+    if (!m || m.role === 'system' || m.hidden || isOOCMessage(m)) continue;
     const text = m.content.replace(/\s+/g, ' ').trim().slice(0, 120);
     if (text) probes.push(`#${i}：${text}`);
   }

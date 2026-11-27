@@ -126,15 +126,25 @@ async function expandInputFiles(files: File[], errors: string[]): Promise<RawTex
           },
         });
         if (oversizeFileError) throw new Error(oversizeFileError);
+        const baseCounts = new Map<string, number>();
+        for (const entryPath of Object.keys(entries)) {
+          const normalized = entryPath.replace(/\\/g, '/');
+          const base = (normalized.split('/').pop() || normalized).toLowerCase();
+          baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+        }
         for (const [entryPath, bytes] of Object.entries(entries)) {
           const normalized = entryPath.replace(/\\/g, '/');
-          const base = normalized.split('/').pop() || normalized;
+          const segments = normalized.split('/').filter(Boolean);
+          const base = segments[segments.length - 1] || normalized;
+          const displayName = (baseCounts.get(base.toLowerCase()) ?? 0) > 1 && segments.length > 1
+            ? segments.join(' · ')
+            : base;
           if (bytes.byteLength > MAX_FILE_BYTES) {
-            errors.push(tr("{{v0}}：压缩包内单文件超过 8 MB 上限", { v0: base }));
+            errors.push(tr("{{v0}}：压缩包内单文件超过 8 MB 上限", { v0: displayName }));
             continue;
           }
           expanded.push({
-            name: base,
+            name: displayName,
             size: bytes.byteLength,
             readText: async () => strFromU8(bytes),
           });

@@ -386,7 +386,7 @@ export const InlineStoryReader = forwardRef<InlineStoryReaderHandle, InlineStory
         </DropdownMenu>
         {!isCompact && (
           <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
-            {story.status ?? tr("未开始")}
+            {story.status ? tr(story.status) : tr("未开始")}
           </Badge>
         )}
         {!isCompact && <div className="flex-1" />}

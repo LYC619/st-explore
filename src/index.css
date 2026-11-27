@@ -214,6 +214,7 @@
     outline-offset: 1px;
   }
 
+  @media (pointer: coarse) { .ste-select { min-height: 44px; } }
   .ste-select:disabled {
     opacity: 0.55;
     cursor: not-allowed;

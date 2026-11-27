@@ -28,7 +28,12 @@ export function collectBuildInfo(root = process.cwd(), { now = new Date(), git =
     ];
     dirtyFiles = [...new Set(files.filter(isBuildInput))].sort();
     dirty = dirtyFiles.length > 0;
-  } catch { commit = null; dirty = null; dirtyFiles = []; }
+  } catch {
+    const envCommit = typeof process.env.STE_GIT_COMMIT === 'string' ? process.env.STE_GIT_COMMIT.trim().slice(0, 40) : '';
+    commit = /^[a-f0-9]{7,40}$/i.test(envCommit) ? envCommit.slice(0, 12) : null;
+    dirty = null;
+    dirtyFiles = [];
+  }
   return { schema: 1, version, commit, dirty, builtAt: now.toISOString(), dirtyFiles, inputPaths: [...BUILD_INPUT_PATHS] };
 }
 

@@ -28,6 +28,25 @@ export async function saveSummary(item: SummaryItem): Promise<void> {
   return item.bookId ? withArchiveStoryLock(item.bookId, write) : write();
 }
 
+/**
+ * 在总结写入锁内仅同步所属故事名称（不覆盖并发编辑中的正文/标题/updatedAt）。
+ */
+export async function syncSummaryBookTitles(bookId: string, bookTitle: string): Promise<void> {
+  const repo = getCurrentRepo<SummaryItem>('summaries'), epoch = getVaultEpoch();
+  const candidates = (await repo.list()).filter((item) => item.bookId === bookId && item.bookTitle !== bookTitle);
+  if (!candidates.length) return;
+  await withArchiveStoryLock(bookId, async () => {
+    for (const candidate of candidates) {
+      await withSummaryLock(candidate.id, async () => {
+        if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，记录改名同步已停止');
+        const current = await repo.get(candidate.id);
+        if (!current || current.bookId !== bookId || current.bookTitle === bookTitle) return;
+        await repo.put({ ...current, bookTitle });
+      });
+    }
+  });
+}
+
 export type SummaryEditPatch = Pick<SummaryItem, 'title' | 'content' | 'volumeNumber' | 'volumeCategory' | 'diaryOwner'>
   & Partial<Pick<SummaryItem, 'floorStart' | 'floorEnd' | 'rangeDetached'>>;
 

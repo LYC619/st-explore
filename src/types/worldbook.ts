@@ -174,7 +174,7 @@ function readEnabled(raw: Record<string, unknown>): boolean {
 /** 取首个已定义的字段值（用于老/新字段名兼容） */
 function pick<T>(raw: Record<string, unknown>, ...names: string[]): T | undefined {
   for (const n of names) {
-    if (raw[n] !== undefined) return raw[n] as T;
+    if (raw[n] !== undefined) return raw[n as keyof typeof raw] as T;
   }
   return undefined;
 }
@@ -232,21 +232,35 @@ export function normalizeEntry(raw: Record<string, unknown>, uid: number): World
 }
 
 /** Parse a world book JSON (supports both Record and Array entries).
- *  统一以 String(uid) 为内部记录键，保证与 exportWorldBook 一致。 */
+ *  统一以 String(uid) 为内部记录键，遇到重复或非数字键自动顺延分配空闲 uid，保证不丢条目且与 exportWorldBook 一致。 */
 export function parseWorldBook(json: Record<string, unknown>): WorldBook {
   const rawEntries = json.entries;
   const entries: Record<string, WorldBookEntry> = {};
+  const taken = new Set<number>();
+
+  const allocUid = (candidate: number): number => {
+    let uid = Number.isFinite(candidate) ? Math.trunc(candidate) : 0;
+    while (taken.has(uid)) {
+      uid = uid < 0 ? 0 : uid + 1;
+    }
+    taken.add(uid);
+    return uid;
+  };
 
   const addEntry = (raw: Record<string, unknown>, fallbackUid: number) => {
-    const uid = (raw.uid as number) ?? fallbackUid;
+    const rawUid = typeof raw.uid === 'number' && Number.isFinite(raw.uid)
+      ? Math.trunc(raw.uid)
+      : fallbackUid;
+    const uid = allocUid(rawUid);
     entries[String(uid)] = normalizeEntry(raw, uid);
   };
 
   if (Array.isArray(rawEntries)) {
     rawEntries.forEach((entry, i) => addEntry(entry as Record<string, unknown>, i));
   } else if (rawEntries && typeof rawEntries === 'object') {
-    Object.entries(rawEntries as Record<string, unknown>).forEach(([key, entry]) => {
-      addEntry(entry as Record<string, unknown>, parseInt(key) || 0);
+    Object.entries(rawEntries as Record<string, unknown>).forEach(([key, entry], idx) => {
+      const parsed = Number.parseInt(key, 10);
+      addEntry(entry as Record<string, unknown>, Number.isFinite(parsed) ? parsed : idx);
     });
   }
 

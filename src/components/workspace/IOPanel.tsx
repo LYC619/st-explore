@@ -1,11 +1,10 @@
-import { getLocale } from '@/lib/i18n';
-import { tr } from '@/lib/i18n';
+import { getLocale, tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
 /**
  * 导入与导出（2.0 阶段4，定稿 5.3）：只管当前故事的聊天文件进出，独立资产不在这里。
  * 三区：① 检查 ST 更新（客户端期自动，网页版=手动重新导入走同一套合并规则）
  *      ② 导出副本（聊天 JSONL/TXT/MD + 本故事总结/日记 MD、故事树 JSON/MD）
- *      ③ 写回 ST（仅客户端，阶段7 启用，此处占位）
+ *      ③ 写回 ST（仅客户端，阶段7 启用）
  * 进入不自动扫描，只显示来源路径、绑定状态、上次导入/导出时间。
  */
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +22,16 @@ import type { StoryTree } from '@/types/story-tree';
 import { SUMMARY_KIND_LABELS } from '@/types/summary';
 import { parseJsonl, parseJson, mergeReimport } from '@/lib/adapters/st';
 import { isTauri, readAbsText } from '@/lib/vault/tauri-fs';
+import {
+  canUseCloudTavern,
+  formatSTSourcePath,
+  getCachedCloudConnections,
+  isCloudSourcePath,
+  isSTCloudException,
+  openCloudCompanionWindow,
+  parseCloudSourcePath,
+  resolveCloudClient,
+} from '@/lib/st-cloud';
 import { WritebackSection } from '@/components/workspace/WritebackSection';
 import { updateBranchLine, getBranchLine, type BranchLine } from '@/lib/archive-db';
 import { getAllSummaries } from '@/lib/summary-db';
@@ -107,7 +116,6 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
     const result = mergeReimport(line.session, parsed);
     if (result.changed) {
       onStoryUpdate((cur) => {
-        // 以落库时的最新脉络为准再合一次，避免防抖窗口内的编辑被旧快照顶掉
         const curLine = getBranchLine(cur, branchId);
         const merged = curLine ? mergeReimport(curLine.session, parsed) : result;
         const updated = updateBranchLine(cur, branchId, { session: merged.session });
@@ -117,7 +125,6 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
     toast({ title: tr("重新导入完成"), description: result.summary });
   };
 
-  // 网页版「检查 ST 更新」的等价操作：手动重选同一个聊天文件，走 5.3① 合并规则
   const handleReimport = async (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
@@ -130,17 +137,41 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
     }
   };
 
-  // 客户端一键重导（阶段9.7 用户反馈：能写回就不该再手动选文件）：直接读原绑定文件。
-  // 只在主线开放——sourcePath 是主线的来源文件，分支该并分支自己的文件。
-  const canReimportFromSource = isTauri() && !!story.sourcePath && branchId === null;
+  const isBackupOrigin = Boolean(story.sourcePath?.startsWith('st-backup://'));
+  const isCloudStory = isCloudSourcePath(story.sourcePath);
+  const canAccessBoundSource = !isBackupOrigin && (isCloudStory ? canUseCloudTavern() : isTauri());
+  const canReimportFromSource = canAccessBoundSource && !!story.sourcePath && branchId === null;
+
   const handleReimportFromSource = async () => {
-    if (!story.sourcePath) return;
+    if (!story.sourcePath || readOnly) return;
     try {
-      mergeText(await readAbsText(story.sourcePath), story.sourcePath);
-    } catch {
+      if (isCloudSourcePath(story.sourcePath)) {
+        const loc = parseCloudSourcePath(story.sourcePath);
+        if (!loc || !loc.avatar || !loc.chatFile) {
+          throw new Error(tr("云酒馆聊天定位路径不完整，请改用「另选文件重新导入」"));
+        }
+        const { client } = await resolveCloudClient(loc.connectionId);
+        mergeText(await client.fetchChatJsonl(loc.avatar, loc.chatFile), story.sourcePath);
+      } else {
+        mergeText(await readAbsText(story.sourcePath), story.sourcePath);
+      }
+    } catch (error) {
+      if (isCloudStory && isTauri() && isSTCloudException(error) && error.needsCompanionWindow) {
+        const loc = parseCloudSourcePath(story.sourcePath);
+        if (loc) {
+          try {
+            const { connection } = await resolveCloudClient(loc.connectionId);
+            await openCloudCompanionWindow(connection);
+          } catch {
+            // 忽略自动打开伴侣窗失败，继续展示下方错误原因
+          }
+        }
+      }
       toast({
-        title: tr("按原文件重新导入失败"),
-        description: tr("来源文件可能已移动/删除或无法解析，可改用「另选文件重新导入」"),
+        title: isCloudStory ? tr("从云酒馆重新拉取失败") : tr("按原文件重新导入失败"),
+        description: isCloudStory && error instanceof Error
+          ? error.message
+          : tr("来源文件可能已移动/删除或无法解析，可改用「另选文件重新导入」"),
         variant: 'destructive',
       });
     }
@@ -174,6 +205,12 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
     toast({ title: tr("已导出 JSON"), description: tr("可用「整理与记录 → 新建▾导入」恢复为新树") });
   };
 
+  const formattedOrigin = !story.sourcePath
+    ? tr("手动导入（未绑定 ST 原路径，客户端版可绑定后写回）")
+    : isBackupOrigin
+      ? tr("来自 SillyTavern 备份压缩包（{{path}}）", { path: story.sourcePath.replace(/^st-backup:\/\/archive\//, '') })
+      : formatSTSourcePath(story.sourcePath, getCachedCloudConnections());
+
   return (
     <div className="h-full min-h-0 overflow-y-auto container mx-auto px-6 py-10 max-w-2xl space-y-4">
       <h2 className="font-display text-xl font-semibold">{tr("导入与导出")}</h2>
@@ -184,11 +221,11 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
         <CardContent className="py-5 space-y-1.5">
           <div className="flex items-center gap-2">
             <p className="text-sm font-medium">{tr("当前故事")}</p>
-            <Badge variant={story.sourcePath ? 'secondary' : 'outline'} className="h-5 text-[11px]">
-              {story.sourcePath ? tr("已绑定 ST 路径") : tr("未绑定")}
+            <Badge variant={story.sourcePath && !isBackupOrigin ? 'secondary' : 'outline'} className="h-5 text-[11px]">
+              {story.sourcePath && !isBackupOrigin ? tr("已绑定 ST 路径") : tr("未绑定")}
             </Badge>
           </div>
-          <p className="text-xs text-muted-foreground">{tr("来源：")}{story.sourcePath ?? tr("手动导入（未绑定 ST 原路径，客户端版可绑定后写回）")}
+          <p className="text-xs text-muted-foreground">{tr("来源：")}{formattedOrigin}
           </p>
           <p className="text-xs text-muted-foreground">{tr("创建 ")}{new Date(story.createdAt).toLocaleDateString(getLocale())}{tr(" · 最近修改 ")}{new Date(story.updatedAt).toLocaleDateString(getLocale())}
           </p>
@@ -220,7 +257,7 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
               {canReimportFromSource ? tr("另选文件重新导入") : tr("选择文件重新导入")}
             </Button>
           </div>
-          {isTauri() && story.sourcePath && branchId !== null && (
+          {isTauri() && story.sourcePath && !isBackupOrigin && branchId !== null && (
             <p className="text-[11px] text-muted-foreground/70">{tr("当前在分支上：原绑定文件属于主线，请切回主线再一键重导，或另选该分支的文件。")}</p>
           )}
           {!isTauri() && (
@@ -278,8 +315,8 @@ export function IOPanel({ story, branchId, line, settings, readOnly = false, onS
       </Card>
 
       {/* ③ 写回 ST：客户端 + 已绑定原路径 = 真实现（阶段7.5），否则保留说明占位 */}
-      {!readOnly && isTauri() && story.characterId && story.sourcePath ? (
-        <WritebackSection story={story} onStoryUpdate={onStoryUpdate} />
+      {!readOnly && canAccessBoundSource && story.characterId && story.sourcePath ? (
+        <WritebackSection story={story} onStoryUpdate={onStoryUpdate} lockedByRoleplay={readOnly} />
       ) : (
         <Card>
           <CardContent className="py-5 space-y-1.5 opacity-70">

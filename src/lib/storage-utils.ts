@@ -4,6 +4,7 @@
 
 import { tr } from '@/lib/i18n';
 import { openDB, ALL_STORES, DB_VERSION, type StoreName } from '@/lib/idb';
+import { notifyRecordChanged } from '@/lib/repo/changes';
 import { isRuntimePath, runtimeFileId } from '@/lib/roleplay/paths';
 import { checkChain, validCommit, type WorldCommit } from '@/play/storage/world-commit';
 import { validWorldMedia } from '@/play/media/asset';
@@ -310,6 +311,7 @@ export async function importBackup(parsed: ParsedBackup): Promise<BackupCounts> 
 
   return new Promise<BackupCounts>((resolve, reject) => {
     const counts = {} as BackupCounts;
+    const changed: { store: StoreName; id: string }[] = [];
     for (const spec of STORE_SPECS) counts[spec.key] = 0;
 
     let tx: IDBTransaction;
@@ -323,7 +325,10 @@ export async function importBackup(parsed: ParsedBackup): Promise<BackupCounts> 
       return;
     }
 
-    tx.oncomplete = () => resolve(counts);
+    tx.oncomplete = () => {
+      changed.forEach((t) => notifyRecordChanged(t.store, t.id));
+      resolve(counts);
+    };
     tx.onerror = () => reject(tx.error ?? new BackupError(tr("恢复失败，事务出错（未改动现有数据）")));
     tx.onabort = () => reject(tx.error ?? new BackupError(tr("恢复失败，事务已回滚（未改动现有数据）")));
 
@@ -335,7 +340,7 @@ export async function importBackup(parsed: ParsedBackup): Promise<BackupCounts> 
             const cursor = store.index('worldId').openCursor(IDBKeyRange.only(worldId));
             cursor.onsuccess = () => {
               if (cursor.result) { cursor.result.delete(); cursor.result.continue(); }
-              else { for (const commit of commits) store.add(commit); }
+              else { for (const commit of commits) { store.add(commit); changed.push({ store: spec.key, id: commit.id }); } }
             };
             counts[spec.key] += commits.length;
           }
@@ -344,6 +349,7 @@ export async function importBackup(parsed: ParsedBackup): Promise<BackupCounts> 
         // 未逐条挂 onerror：某条 put 出错会自然冒泡触发事务 abort（正是我们要的整体回滚）
         for (const it of validItems(spec, parsed.byStore[spec.key] ?? [])) {
           store.put(it);
+          if (typeof it.id === 'string' && it.id) changed.push({ store: spec.key, id: it.id });
           counts[spec.key]++;
         }
       }
@@ -375,7 +381,15 @@ export async function clearAllData(): Promise<void> {
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
+  const existingByStore = await Promise.all(
+    ALL_STORES.map(async (name) => [name, await readKeys(db, name)] as const),
+  );
   await Promise.all(ALL_STORES.map((name) => clearStore(name)));
+  for (const [storeName, keys] of existingByStore) {
+    for (const k of keys) {
+      if (typeof k === 'string' && k) notifyRecordChanged(storeName, k);
+    }
+  }
 }
 
 export function formatBytes(bytes: number): string {

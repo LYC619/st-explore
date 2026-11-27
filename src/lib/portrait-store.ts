@@ -732,8 +732,14 @@ export async function setPortraitAsCard(c: ArchiveCharacter, item: PortraitViewI
     if (ctx) {
       const dir = rowDirPath(ctx, targetRow?.title ?? DEFAULT_ROW_TITLE);
       const taken = new Set((await ctx.vault.fs.list(dir)).map((entry) => entry.name));
-      fileName = uniqueFileName(taken, item.name);
-      await ctx.vault.fs.writeBinary(`${dir}/${fileName}`, srcB64);
+      if (item.fsPath === `${dir}/${item.name}`) {
+        fileName = item.name;
+      } else {
+        fileName = uniqueFileName(taken, item.name);
+        await ctx.vault.fs.writeBinary(`${dir}/${fileName}`, srcB64);
+      }
+
+
     }
     const promoted = promotePortraitItem(
       rows,

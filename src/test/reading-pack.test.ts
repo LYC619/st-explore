@@ -269,7 +269,7 @@ describe('阅读包 · 去重与进度保护', () => {
     const local = story({ lastFloor: 777, lastViewedAt: 88888, lastViewedBranchId: 'br-9' });
     const restored = restoreStory(parsed.stories[0], local);
 
-    expect(restored.lastFloor).toBe(2);
+    expect(restored.lastFloor).toBe(1);
     expect(restored.lastViewedAt).toBe(88888);
     // 不复活已被接收端删除的分支。
     expect(restored.lastViewedBranchId).toBeUndefined();
@@ -284,7 +284,7 @@ describe('阅读包 · 去重与进度保护', () => {
   it('本地没有这篇故事时，用包里的进度（可能是别的设备读到的地方）', () => {
     const parsed = parseReadingPackBytes(pack().bytes);
     const restored = restoreStory(parsed.stories[0]);
-    expect(restored.lastFloor).toBe(2);
+    expect(restored.lastFloor).toBe(1);
   });
 });
 
@@ -341,6 +341,36 @@ describe('reading pack field ownership', () => {
       expect(restored[key]).toEqual(local[key]);
     }
   });
+
+  it('preserves desktop managed portrait fileName and bytes when incoming pack item has no media bytes', () => {
+    const mobileChar = character({
+      pngBase64: undefined,
+      portraitRows: [{
+        id: 'row-1', title: '日常',
+        items: [{ id: 'p1', source: 'manual', name: '改名后立绘', mime: 'image/png', addedAt: 200 }],
+      }],
+    });
+    const parsed = parseReadingPackBytes(pack({ characters: [mobileChar] }).bytes);
+    const desktopLocal = character({
+      pngBase64: toBase64(cardBytes),
+      portraitRows: [{
+        id: 'row-1', title: '日常',
+        items: [{
+          id: 'p1', source: 'manual', name: '旧名', fileName: '日常 · 01.png',
+          dataBase64: toBase64(portraitBytes), contentSha256: 'abc123', mime: 'image/png', addedAt: 200,
+        }],
+      }],
+    });
+    const restored = restoreCharacter(parsed, parsed.characters[0], desktopLocal);
+    expect(restored.pngBase64).toBe(toBase64(cardBytes));
+    expect(restored.portraitRows?.[0].items[0]).toMatchObject({
+      id: 'p1',
+      name: '改名后立绘',
+      fileName: '日常 · 01.png',
+      dataBase64: toBase64(portraitBytes),
+      contentSha256: 'abc123',
+    });
+  });
 });
 
 describe('reading pack branch progress', () => {
@@ -356,7 +386,7 @@ describe('reading pack branch progress', () => {
     expect(restored.lastViewedAt).toBe(900);
     expect(restored.lastViewedBranchId).toBe('keep');
     expect(restored.branches?.map(b => [b.id, b.lastFloor])).toEqual([
-      ['keep', 80], ['short', 20], ['new', 10], ['empty', undefined],
+      ['keep', 80], ['short', 19], ['new', 9], ['empty', undefined],
     ]);
     expect(restoreStory(incoming, { ...local, lastViewedBranchId: 'removed' }).lastViewedBranchId)
       .toBeUndefined();
@@ -376,7 +406,7 @@ describe('reading pack branch progress', () => {
     expect(restored.branches?.[0].lastFloor).toBeUndefined();
   });
 
-  it.each([[-5, 1], [1.9, 1], [99, 2], [NaN, undefined], [Infinity, undefined]])(
+  it.each([[-5, 0], [1.9, 1], [99, 1], [NaN, undefined], [Infinity, undefined]])(
     'clamps new mainline and branch floor %s to %s', (floor, expected) => {
       const restored = restoreStory(story({ lastFloor: floor, branches: [branch('new', 2, floor)] }));
       expect(restored.lastFloor).toBe(expected);
@@ -444,7 +474,7 @@ describe('reading pack persistence roundtrip', () => {
     const localCharacter = character({ pngBase64: undefined, portraitRows: [], updatedAt: 1,
       unresolvedAssets: [{ kind: 'worldbook', name: 'local', relation: 'primary' }],
     });
-    const localStory = story({ updatedAt: 1, lastFloor: 2, branches: [branch('keep', 100, 80)] });
+    const localStory = story({ updatedAt: 1, lastFloor: 1, branches: [branch('keep', 100, 80)] });
     await saveCharacter(localCharacter);
     await saveArchiveStory(localStory);
     const attachment = localCharacter.attachments![0];
@@ -467,7 +497,7 @@ describe('reading pack persistence roundtrip', () => {
     }
     expect(await fs.readText(attachment.path)).toBe('local attachment bytes');
     const restoredStory = await getArchiveStory(localStory.id);
-    expect(restoredStory?.lastFloor).toBe(2);
+    expect(restoredStory?.lastFloor).toBe(1);
     expect(restoredStory?.branches?.[0].lastFloor).toBe(80);
     expect(restoredStory?.sourcePath).toBe(localStory.sourcePath);
     expect(restoredStory?.writebacks).toEqual(localStory.writebacks);

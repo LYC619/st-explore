@@ -156,7 +156,7 @@ export function CharacterInfoRail({
             <SelectContent>
               <SelectItem value="none">{tr("未分类")}</SelectItem>
               {CHARACTER_TYPES.map((t) => (
-                <SelectItem key={t} value={t}>{t}</SelectItem>
+                <SelectItem key={t} value={t}>{tr(t)}</SelectItem>
               ))}
             </SelectContent>
           </Select>

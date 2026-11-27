@@ -89,8 +89,8 @@ function journalIsValid(value: unknown, characterId: string): value is PortraitM
     && rowsAreValid(journal.beforeRows)
     && rowsAreValid(journal.afterRows)
     && Array.isArray(journal.createdFiles)
-    && journal.createdFiles.every(mediaPathIsSafe)
     && Array.isArray(journal.cleanupFiles)
+    && journal.createdFiles.every(mediaPathIsSafe)
     && journal.cleanupFiles.every(mediaPathIsSafe)
     && (journal.deletion === undefined || typeof journal.deletion === 'object' && journal.deletion !== null
       && typeof journal.deletion.deleteFiles === 'boolean' && journal.createdFiles.length === 0)
@@ -105,7 +105,7 @@ function journalIsValid(value: unknown, characterId: string): value is PortraitM
   const expectedCleanup = [...beforeFiles].filter(path => !afterKeys.has(path.toLowerCase()));
   const newReferences = [...afterFiles].filter(path => !beforeKeys.has(path.toLowerCase()));
   // Journal contents do not grant deletion authority over arbitrary media or user strays.
-  const ownedName = new RegExp(`^\\.ste-portrait-${journal.operationId}-\\d+\\.(?:tmp|png|jpe?g|webp|gif)$`, 'i');
+  const ownedName = new RegExp(`^\\.ste-portrait-${journal.operationId}-\\d+\\.(?:tmp|png|jpe?g|webp|gif|avif)$`, 'i');
   return created.size === journal.createdFiles!.length
     && new Set([...created].map(path => path.toLowerCase())).size === created.size
     && cleanup.size === journal.cleanupFiles!.length

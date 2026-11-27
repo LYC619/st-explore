@@ -18,7 +18,7 @@ export function buildChatExportSession(session: ChatSession, settings?: Partial<
     const isUser = message.role === 'user';
     const content = fullBackup ? message.content : applyRegexRules(message.content, settings?.regexRules ?? [], isUser, depths.get(message.id));
     if (!fullBackup && !content.trim()) return [];
-    const raw: STRawMessage = { ...(message.rawData ?? {}), name: message.name ?? message.rawData?.name ?? (isUser ? session.user.name : session.character.name),
+    const raw: STRawMessage = { ...(message.rawData ?? {}), name: message.name || (isUser ? session.user.name : session.character.name),
       is_user: isUser, is_system: message.hidden === true || (message.role === 'system' && !['narrator', 'comment'].includes(message.rawData?.extra?.type)), mes: content };
     if (raw.send_date == null && message.timestamp !== undefined) raw.send_date = message.timestamp;
     if (!fullBackup && settings?.slimExport !== false) { raw.swipes = []; raw.swipe_id = 0; raw.swipe_info = []; }

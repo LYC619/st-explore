@@ -6,9 +6,12 @@ import type { RemoveOptions } from '@/lib/repo';
  */
 import type { RegexRule } from '@/types/chat';
 import type { RegexCollectionItem } from '@/types/regex';
-import { createRepo } from '@/lib/repo';
+import { createRepo, getCurrentRepo } from '@/lib/repo';
+import { KeyedSerialQueue } from '@/lib/keyed-serial-queue';
+import { getVaultEpoch } from '@/lib/vault/active';
 
 const repo = createRepo<RegexCollectionItem>('regexes');
+const writes = new KeyedSerialQueue();
 
 export async function getAllRegexCollections(): Promise<RegexCollectionItem[]> {
   return repo.list();
@@ -19,11 +22,22 @@ export async function getRegexCollection(id: string): Promise<RegexCollectionIte
 }
 
 export async function saveRegexCollection(item: RegexCollectionItem): Promise<void> {
-  return repo.put(item);
+  const store = getCurrentRepo<RegexCollectionItem>('regexes');
+  const epoch = getVaultEpoch();
+  const snapshot = structuredClone(item);
+  return writes.enqueue(snapshot.id, async () => {
+    if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，规则集保存已停止');
+    await store.put(snapshot);
+  });
 }
 
 export async function deleteRegexCollection(id: string, options?: RemoveOptions): Promise<void> {
-  return repo.remove(id, options);
+  const store = getCurrentRepo<RegexCollectionItem>('regexes');
+  const epoch = getVaultEpoch();
+  return writes.enqueue(id, async () => {
+    if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，规则集删除已停止');
+    await store.remove(id, options);
+  });
 }
 
 export function generateRegexCollectionId(): string {

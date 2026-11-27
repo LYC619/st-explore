@@ -301,7 +301,7 @@ export function TreeWorkbench({ tree, session, onChanged, onJumpToFloor, renderH
                     type="button"
                     aria-label={tr("清空搜索")}
                     title={tr("清空搜索")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    className="tap-target inline-flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     onClick={() => setQuery('')}
                   >
                     <X className="w-3.5 h-3.5" />

@@ -40,6 +40,8 @@ function PromptEditor({ prompt }: { prompt: BuiltinPromptDefinition }) {
   const dirty = draft.value !== saved;
   const conflict = dirty && draft.base !== saved;
   const error = validateBuiltinPrompt(prompt.id, draft.value);
+  const localizedTitle = tr(prompt.title);
+  const localizedDesc = prompt.description ? tr(prompt.description) : '';
 
   useEffect(() => {
     setDraft(current => current.value === current.base ? { value: saved, base: saved } : current);
@@ -82,14 +84,14 @@ function PromptEditor({ prompt }: { prompt: BuiltinPromptDefinition }) {
     }
   };
 
-  return <div className="min-w-0 space-y-3" role="region" aria-label={prompt.title}>
+  return <div className="min-w-0 space-y-3" role="region" aria-label={localizedTitle}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-semibold">{prompt.title}</h2>
+      <h2 className="font-semibold">{localizedTitle}</h2>
       <span className="text-xs text-muted-foreground">{dirty ? tr("有未保存草稿") : saved === prompt.content ? tr("使用默认") : tr("已自定义")}</span>
     </div>
-    {prompt.description && <p className="text-sm text-muted-foreground">{prompt.description}</p>}
+    {localizedDesc && <p className="text-sm text-muted-foreground">{localizedDesc}</p>}
     {!!prompt.required?.length && <p className="break-words text-xs text-muted-foreground">{tr("需保留：")}{formatList(prompt.required)}</p>}
-    <Textarea aria-label={tr("{{v0}}提示词", { v0: prompt.title })} value={draft.value} onChange={event => updateDraft(event.target.value)}
+    <Textarea aria-label={tr("{{v0}}提示词", { v0: localizedTitle })} value={draft.value} onChange={event => updateDraft(event.target.value)}
       className="min-h-[45dvh] resize-y font-mono text-sm leading-relaxed" spellCheck={false} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {conflict && <p role="status" className="text-sm text-muted-foreground">{tr("已保存版本在另一入口更新。这里保留了你的草稿；保存会以当前草稿替换它。")}</p>}
@@ -104,7 +106,7 @@ function PromptEditor({ prompt }: { prompt: BuiltinPromptDefinition }) {
       <pre className="mt-3 max-h-80 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-relaxed">{prompt.content}</pre>
     </details>
     <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
-      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{tr("恢复「{{v0}}」默认提示词？", { v0: prompt.title })}</AlertDialogTitle>
+      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{tr("恢复「{{v0}}」默认提示词？", { v0: localizedTitle })}</AlertDialogTitle>
         <AlertDialogDescription>{tr("本项自定义内容和未保存草稿将被清除，其他提示词不受影响。")}</AlertDialogDescription>
       </AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{tr("取消")}</AlertDialogCancel>
         <AlertDialogAction onClick={() => {
@@ -121,23 +123,25 @@ export function BuiltinPromptsPanel() {
   const [group, setGroup] = useState(GROUPS[0]);
   const [selectedId, setSelectedId] = useState(BUILTIN_PROMPTS[0].id);
   const [query, setQuery] = useState('');
-  const choices = BUILTIN_PROMPTS.filter(prompt => prompt.group === group && `${prompt.title} ${prompt.description}`.includes(query.trim()));
+  const normalizedQ = query.trim().toLowerCase();
+  const choices = BUILTIN_PROMPTS.filter(prompt => prompt.group === group
+    && `${prompt.title} ${prompt.description} ${tr(prompt.title)} ${tr(prompt.description)}`.toLowerCase().includes(normalizedQ));
   const selected = choices.find(prompt => prompt.id === selectedId) ?? choices[0];
   return <div className="space-y-4">
     <p className="text-sm text-muted-foreground">{tr("统一管理 STE 自带的生成指令与快捷改写要求。设置保存在当前设备，跨资料库使用；导入预设和自建模板请到各自编辑区修改。")}</p>
     <p className="text-xs text-muted-foreground">{tr("草稿在本次窗口中暂存，切换模块或页面可继续编辑；点击保存后才生效。此设置不随资料库备份导出。")}</p>
     <div className="flex flex-wrap gap-2" aria-label={tr("提示词模块")}>
       {GROUPS.map(item => <Button key={item} variant={group === item ? 'default' : 'outline'} size="sm" aria-pressed={group === item}
-        onClick={() => { setGroup(item); setQuery(''); }}>{item}</Button>)}
+        onClick={() => { setGroup(item); setQuery(''); }}>{tr(item)}</Button>)}
     </div>
     <div className="grid items-start gap-4 lg:grid-cols-[12rem_minmax(0,1fr)]">
-      <nav className="min-w-0 space-y-2" aria-label={tr("{{v0}}提示词列表", { v0: group })}>
+      <nav className="min-w-0 space-y-2" aria-label={tr("{{v0}}提示词列表", { v0: tr(group) })}>
         <Input aria-label={tr("筛选当前模块提示词")} placeholder={tr("筛选提示词…")} value={query} onChange={event => setQuery(event.target.value)} />
         <div className="max-h-48 space-y-1 overflow-y-auto lg:max-h-[65dvh]">
-          {choices.map(prompt => <button key={prompt.id} type="button" title={prompt.title} aria-current={selected?.id === prompt.id ? 'page' : undefined}
+          {choices.map(prompt => <button key={prompt.id} type="button" title={tr(prompt.title)} aria-current={selected?.id === prompt.id ? 'page' : undefined}
             onClick={() => setSelectedId(prompt.id)} className={cn('tap-target block min-h-9 w-full rounded-md px-3 py-2 text-left text-sm',
               selected?.id === prompt.id ? 'bg-accent text-accent-foreground font-medium' : 'text-muted-foreground hover:bg-accent')}>
-            {prompt.title}
+            {tr(prompt.title)}
           </button>)}
         </div>
       </nav>

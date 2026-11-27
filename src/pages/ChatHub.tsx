@@ -28,6 +28,7 @@ import { isPlainSingleKeyShortcut } from '@/lib/keyboard-shortcuts';
 import { startCharacterStory } from '@/lib/roleplay/start-story';
 import {
   closeDetachedTavernWindow,
+  isStoryOpenInRoleplay,
   focusDetachedTavernWindow,
   getPreferredTavernWindowMode,
   launchRoleplayTarget,
@@ -231,7 +232,7 @@ export default function ChatHub() {
   };
 
   const enterTavern = () => {
-    if (roleplaySession.detached && roleplaySession.openChat) {
+    if (roleplaySession.detached && isStoryOpenInRoleplay(roleplaySession, roleplaySession.openChat?.id)) {
       focusDetachedTavernWindow();
       return;
     }
@@ -274,7 +275,7 @@ export default function ChatHub() {
   const handleConfirmDeleteStory = async (options: RemoveOptions) => {
     if (!deleteTarget) return false;
     const target = deleteTarget;
-    if (roleplaySession.openChat?.id === target.id) {
+    if (isStoryOpenInRoleplay(roleplaySession, target.id)) {
       if (roleplaySession.generating) {
         toast({
           title: tr("无法删除正在生成的对话"),
@@ -454,7 +455,7 @@ export default function ChatHub() {
                   charEntry={story.characterId ? characterMap.get(story.characterId) : undefined}
                   charName={characterName(story)}
                   presets={presets}
-                  isLiveDetached={Boolean(roleplaySession.detached && roleplaySession.openChat?.id === story.id)}
+                  isLiveDetached={Boolean(roleplaySession.detached && isStoryOpenInRoleplay(roleplaySession, story.id))}
                   isMobile={isMobile}
                   onOpenChat={(storyId) => openChat(storyId)}
                   onOpenDetached={(storyId) => openChat(storyId, 'detached')}

@@ -1,6 +1,6 @@
 import { updateArchiveStory } from '@/lib/archive-db';
-import { getAllSummaries, saveSummary } from '@/lib/summary-db';
-import { getAllStoryTrees, saveStoryTree } from '@/lib/story-tree-db';
+import { syncSummaryBookTitles } from '@/lib/summary-db';
+import { syncStoryTreeBookTitles } from '@/lib/story-tree-db';
 import type { ArchiveStory } from '@/types/archive';
 
 /** Normalize a user-entered archive story title before passing it to the queued writer. */
@@ -17,8 +17,8 @@ export function normalizeStoryTitle(value: string): string {
  * （StoryWorkspace.handleSessionChange）会在下一次任意会话变更时把旧的 session.title
  * 当成用户新改的名字写回 story.title，改名被静默回滚。
  *
- * bookTitle 只改标题不动 updatedAt——否则改个故事名会让它名下所有总结/故事树
- * 都跳到「最近更新」顶部、时间显示成今天。
+ * bookTitle 在各自写入锁内按最新记录局部改写且不动 updatedAt——既不会让名下记录跳到「最近更新」顶部，
+ * 也不会把用户并发编辑中的总结/故事树正文冲掉。
  */
 export async function renameArchiveStory(id: string, rawTitle: string): Promise<void> {
   const title = normalizeStoryTitle(rawTitle);
@@ -28,13 +28,8 @@ export async function renameArchiveStory(id: string, rawTitle: string): Promise<
     if (current.session.title !== title) patch.session = { ...current.session, title };
     return patch;
   });
-  const [summaries, trees] = await Promise.all([getAllSummaries(), getAllStoryTrees()]);
   await Promise.all([
-    ...summaries
-      .filter((summary) => summary.bookId === id && summary.bookTitle !== title)
-      .map((summary) => saveSummary({ ...summary, bookTitle: title })),
-    ...trees
-      .filter((tree) => tree.bookId === id && tree.bookTitle !== title)
-      .map((tree) => saveStoryTree({ ...tree, bookTitle: title })),
+    syncSummaryBookTitles(id, title),
+    syncStoryTreeBookTitles(id, title),
   ]);
 }

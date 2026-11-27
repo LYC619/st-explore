@@ -1,8 +1,9 @@
 import type { ArchiveStory } from '@/types/archive';
 import type { SummaryItem } from '@/types/summary';
-import { SUMMARY_KIND_LABELS } from '@/types/summary';
+import { SUMMARY_STORAGE_PREFIXES } from '@/types/summary';
 import type { StoryTree } from '@/types/story-tree';
 import { getCurrentRepo } from '@/lib/repo';
+import { notifyRecordChanged } from '@/lib/repo/changes';
 import { openDB } from '@/lib/idb';
 import { getActiveVault, getVaultEpoch, subscribeActiveVault } from '@/lib/vault/active';
 import { withArchiveStoryLock, readCharacterInQueue } from '@/lib/archive-db';
@@ -201,7 +202,7 @@ async function stageCopy(fs: VaultFs, value: Snapshot, directory: string, check:
   }
   for (const item of value.summaries) {
     const { content, ...fields } = item;
-    const name = ensureUnique(`${SUMMARY_KIND_LABELS[item.kind]}·${safeName(item.title)}`, names); names.push(name);
+    const name = ensureUnique(`${SUMMARY_STORAGE_PREFIXES[item.kind]}·${safeName(item.title)}`, names); names.push(name);
     expected.set(name + '.md', serializeFrontmatter(fields, content));
   }
   for (const item of value.trees) {
@@ -292,7 +293,14 @@ export async function duplicateArchiveStory(storyId: string): Promise<ArchiveSto
             const tx = db.transaction(['archiveStories', 'summaries', 'stories', 'roleplayFiles'], 'readwrite');
             let failure: unknown;
             const unsubscribe = subscribeActiveVault(() => { if (!current()) { failure = new Error('文件库已切换，故事复制已取消'); try { tx.abort(); } catch { /* already settled */ } } });
-            tx.oncomplete = () => { unsubscribe(); resolve(); };
+            tx.oncomplete = () => {
+              unsubscribe();
+              notifyRecordChanged('archiveStories', copy.story.id);
+              for (const item of copy.summaries) notifyRecordChanged('summaries', item.id);
+              for (const item of copy.trees) notifyRecordChanged('stories', item.id);
+              for (const file of copy.files) notifyRecordChanged('roleplayFiles', runtimeFileId(copy.story.id, file.path));
+              resolve();
+            };
             tx.onabort = () => { unsubscribe(); reject(failure ?? tx.error ?? new Error('复制故事时未能完成保存，原故事未受影响，请重试一次')); };
             tx.onerror = () => { failure ??= tx.error; };
             const request = tx.objectStore('archiveStories').get(storyId);

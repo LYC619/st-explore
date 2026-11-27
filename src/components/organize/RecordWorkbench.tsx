@@ -187,8 +187,10 @@ export const RecordWorkbench = forwardRef<RecordWorkbenchHandle, RecordWorkbench
     };
 
     // 模板列表
+    const toastRef = useRef(toast); toastRef.current = toast;
     const reloadTemplates = useCallback(async (keepSelected?: string) => {
-      const list = await listTemplatesForKind(kind);
+      const list = await listTemplatesForKind(kind).catch((err) => { toastRef.current({ title: tr("读取总结模板未成功"), description: err instanceof Error ? err.message : tr("已暂用内置默认模板，可稍后重试"), variant: 'destructive' }); return null; });
+      if (!list) return;
       setTemplates(list);
       if (keepSelected && !list.some((t) => t.id === keepSelected)) {
         setTemplateId(defaultTemplateIdForKind(kind));
@@ -197,8 +199,11 @@ export const RecordWorkbench = forwardRef<RecordWorkbenchHandle, RecordWorkbench
     useEffect(() => { reloadTemplates(templateId); /* 首载保留记录里的模板选择 */ }, [reloadTemplates]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 本故事已有分卷（连贯性 + 卷号建议；全脉络共用一套卷号）
+    const [volumeLoadError, setVolumeLoadError] = useState<string | null>(null);
     const reloadVolumes = useCallback(async () => {
-      const all = await getAllSummaries();
+      setVolumeLoadError(null);
+      const all = await getAllSummaries().catch((err) => { setVolumeLoadError(err instanceof Error ? err.message : tr("读取已有分卷失败")); return null; });
+      if (!all) return;
       const vols = all
         .filter((s) => s.bookId === story.id && s.kind === 'volume')
         .sort(compareSummaryOrder);
@@ -415,6 +420,10 @@ export const RecordWorkbench = forwardRef<RecordWorkbenchHandle, RecordWorkbench
         toast({ title: tr("所挂载的世界书已不存在"), description: tr("请在左侧「挂载设定」重新选择世界书或清除挂载"), variant: 'destructive' });
         return;
       }
+      if (kind === 'volume' && volumeLoadError) {
+        toast({ title: tr("请先重试读取已有分卷"), description: tr("当前分卷列表读取未成功，继续生成可能导致卷号错位"), variant: 'destructive' });
+        return;
+      }
       const { messages, params, warnings } = buildSummaryMessages(buildEngineInput());
       if (messages.length === 0) {
         toast({ title: tr("没有可总结的内容"), variant: 'destructive' });
@@ -570,7 +579,13 @@ export const RecordWorkbench = forwardRef<RecordWorkbenchHandle, RecordWorkbench
           <Button variant="outline" size="sm" disabled={hasDraft}
             title={tr("有未保存修改时，请先保存再移动")} onClick={() => setMoveOpen(true)}>{tr("移动到其他故事")}</Button>
         </div>}
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-4 overflow-hidden">
+        {volumeLoadError && (
+          <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <span>{tr("读取已有分卷未成功（已暂停自动重置卷号）：{{v0}}", { v0: volumeLoadError })}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void reloadVolumes()}>{tr("重试")}</Button>
+          </div>
+        )}
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-4 overflow-y-auto lg:overflow-hidden">
           {/* 布局铁律：flex-wrap + 行内 flex-basis，禁视口断点（同原总结页） */}
           {/* 左：生成配置 */}
           <div className="min-h-0 min-w-0 space-y-4 overflow-y-auto pr-1 scrollbar-thin">

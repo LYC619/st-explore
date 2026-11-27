@@ -66,7 +66,9 @@ import { getVaultEpoch } from '@/lib/vault/active';
 import { subscribeRecordChanges } from '@/lib/repo/changes';
 import { preloadRoleplayPage } from '@/components/roleplay/RoleplayWorkspace';
 import {
+  buildPlayPath,
   focusDetachedTavernWindow,
+  isStoryOpenInRoleplay,
   launchRoleplayTarget,
   useRoleplaySessionState,
 } from '@/lib/roleplay/detached-window';
@@ -150,7 +152,7 @@ const StoryWorkspace = () => {
   const playBusyRef = useRef(false);
   const workbenchRef = useRef<ChatWorkbenchHandle>(null);
   const roleplaySession = useRoleplaySessionState();
-  const isLiveInDetachedTavern = Boolean(roleplaySession.detached && id && roleplaySession.openChat?.id === id);
+  const isLiveInDetachedTavern = isStoryOpenInRoleplay(roleplaySession, id);
 
   useEffect(() => {
     const stateView = (location.state as StoryWorkspaceLocationState | null)?.view;
@@ -226,11 +228,13 @@ const StoryWorkspace = () => {
   useEffect(() => {
     if (!isLiveInDetachedTavern || !id) return undefined;
     let alive = true;
+    let syncSeq = 0;
     const syncLatest = () => {
+      const seq = ++syncSeq;
       const epoch = getVaultEpoch();
       void getArchiveStory(id)
         .then((latest) => {
-          if (!alive || !latest || epoch !== getVaultEpoch()) return;
+          if (!alive || seq !== syncSeq || !latest || epoch !== getVaultEpoch()) return;
           storyRef.current = latest;
           setStory(latest);
         })
@@ -302,8 +306,8 @@ const StoryWorkspace = () => {
         if (withView.characterId) {
           const charId = withView.characterId;
           const [c, allStoryIdx] = await Promise.all([
-            getCharacter(charId).catch(() => null),
-            listStoryIndex().catch(() => []),
+            getCharacter(charId).catch((err) => { toastRef.current({ title: tr("读取关联角色档案未完成"), description: err instanceof Error ? err.message : tr("可刷新页面重试"), variant: 'destructive' }); return null; }),
+            listStoryIndex().catch((err) => { toastRef.current({ title: tr("读取同组故事索引未完成"), description: err instanceof Error ? err.message : tr("可刷新页面重试"), variant: 'destructive' }); return []; }),
           ]);
           if (!cancelled) {
             setCharacter(c ?? null);
@@ -621,7 +625,8 @@ const StoryWorkspace = () => {
 
   const runContinuePlay = async () => {
     if (isLiveInDetachedTavern) {
-      focusDetachedTavernWindow();
+      if (roleplaySession.detached) focusDetachedTavernWindow();
+      else navigate(buildPlayPath(story.id, roleplaySession.openChat?.branchId, roleplaySession.openChat?.fromChats));
       return;
     }
     if (playBusyRef.current) return;
@@ -786,9 +791,9 @@ const StoryWorkspace = () => {
                       data-detached-sync-banner
                       className="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--brand-hairline)] bg-[var(--brand-active-bg)] px-4 py-2 text-xs text-[color:var(--text-primary)]"
                     >
-                      <span>{tr("当前故事正在独立酒馆窗口对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）")}</span>
-                      <Button variant="outline" size="sm" className="px-2.5 text-xs" onClick={() => { focusDetachedTavernWindow(); }}>
-                        <ExternalLink className="w-3.5 h-3.5 mr-1" />{tr("聚焦酒馆窗口")}</Button>
+                      <span>{roleplaySession.detached ? tr("当前故事正在独立酒馆窗口对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）") : tr("当前故事正在后台酒馆对话中 · 已开启实时同步回看（暂锁正文编辑以防两边冲突）")}</span>
+                      <Button variant="outline" size="sm" className="px-2.5 text-xs" onClick={() => { if (roleplaySession.detached) focusDetachedTavernWindow(); else navigate(buildPlayPath(story.id, roleplaySession.openChat?.branchId, roleplaySession.openChat?.fromChats)); }}>
+                        <ExternalLink className="w-3.5 h-3.5 mr-1" />{roleplaySession.detached ? tr("聚焦酒馆窗口") : tr("返回酒馆对话")}</Button>
                     </div>
                   )}
                   <ChatWorkbench
@@ -825,7 +830,7 @@ const StoryWorkspace = () => {
                             title={tr("接着当前剧情进入酒馆继续聊")}
                           >
                             <MessageSquare className="w-4 h-4 mr-1.5" />
-                            {isLiveInDetachedTavern ? tr("聚焦酒馆窗口") : tr("继续聊天")}
+                            {isLiveInDetachedTavern ? (roleplaySession.detached ? tr("聚焦酒馆窗口") : tr("返回酒馆对话")) : tr("继续聊天")}
                           </Button>
                         )}
                         <Button variant="outline" size="sm" onClick={() => setNovelOpen(true)} title={tr("小说视图：拆句重排+用户楼层弱化/隐藏+单栏或双页阅读（Esc 退出）")}>
@@ -897,7 +902,7 @@ const StoryWorkspace = () => {
               onClick={() => { void runContinuePlay(); }}
             >
               <MessageSquare className="h-3.5 w-3.5" />
-              {isLiveInDetachedTavern ? tr("聚焦酒馆窗口") : tr("继续聊天")}
+              {isLiveInDetachedTavern ? (roleplaySession.detached ? tr("聚焦酒馆窗口") : tr("返回酒馆对话")) : tr("继续聊天")}
             </Button>
           ) : undefined}
         />

@@ -17,14 +17,19 @@ export function childrenOf(nodes: StoryNode[], parentId: string | null): StoryNo
     .sort((a, b) => a.order - b.order);
 }
 
-/** 收集某节点的全部后代 id（含自身） */
+/** 收集某节点的全部后代 id（含自身，带环路防护） */
 export function collectSubtreeIds(nodes: StoryNode[], id: string): string[] {
+  const seen = new Set<string>([id]);
   const out = [id];
   const stack = [id];
   while (stack.length) {
     const cur = stack.pop()!;
     for (const n of nodes) {
-      if (n.parentId === cur) { out.push(n.id); stack.push(n.id); }
+      if (n.parentId === cur && !seen.has(n.id)) {
+        seen.add(n.id);
+        out.push(n.id);
+        stack.push(n.id);
+      }
     }
   }
   return out;
@@ -103,12 +108,16 @@ export function moveNode(
   });
 }
 
-/** 扁平数组 → 嵌套森林（供 UI 递归渲染），可选是否含归档节点 */
+/** 扁平数组 → 嵌套森林（供 UI 递归渲染，带环路防护），可选是否含归档节点 */
 export function toForest(nodes: StoryNode[], includeArchived = true): StoryNodeTree[] {
+  const visited = new Set<string>();
   const build = (parentId: string | null): StoryNodeTree[] =>
     childrenOf(nodes, parentId)
-      .filter((n) => includeArchived || !n.archived)
-      .map((n) => ({ ...n, children: build(n.id) }));
+      .filter((n) => !visited.has(n.id) && (includeArchived || !n.archived))
+      .map((n) => {
+        visited.add(n.id);
+        return { ...n, children: build(n.id) };
+      });
   return build(null);
 }
 
@@ -119,9 +128,12 @@ export function toForest(nodes: StoryNode[], includeArchived = true): StoryNodeT
 export function buildOutline(nodes: StoryNode[], opts: { includeArchived?: boolean } = {}): string {
   const includeArchived = opts.includeArchived ?? false;
   const lines: string[] = [];
+  const visited = new Set<string>();
   const walk = (parentId: string | null, depth: number) => {
     for (const n of childrenOf(nodes, parentId)) {
+      if (visited.has(n.id)) continue;
       if (!includeArchived && n.archived) continue;
+      visited.add(n.id);
       const hint = n.hint?.trim();
       lines.push(`${'  '.repeat(depth)}- ${n.title}${hint ? ` | ${hint}` : ''}`);
       walk(n.id, depth + 1);

@@ -3,12 +3,13 @@ import { useI18n } from '@/lib/i18n/react';
 import type { RemoveOptions } from '@/lib/repo';
 /**
  * 正则独立工具页（2.0 阶段5，定稿第六章）。
- * 左栏 = 现有 RegexSidebar（规则管理/快速添加/批量导入/ST 互导，编辑的是全局当前规则集）；
+ * 左栏 = 现有 RegexSidebar（规则管理/快速添加/批量导入/ST 互导）；
  * 右栏 = 规则集资产库（入库/载入/删除，角色上下文走写时复制）+ 可视化生效预览
  * （选文本或某楼，逐条标出哪条规则改了哪、哪条没命中）。
  * 布局铁律：flex-wrap + 行内 basis，禁视口断点。
  */
-import { useMemo, useState, useEffect, useCallback, useRef  } from 'react';
+import { useMemo, useState, useEffect, useCallback, useContext, useRef } from 'react';
+import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import { Regex as RegexIcon, Archive, Save, FolderOpen, Trash2, Eye, ChevronDown, ChevronUp, User, Bot } from 'lucide-react';
 import { AppLayout } from '@/components/AppLayout';
 import { RegexSidebar } from '@/components/chat/RegexSidebar';
@@ -45,6 +46,34 @@ import { updateCharacterAssetReference } from '@/lib/character-asset-ref';
 import { executeDeleteAction } from '@/lib/destructive-action';
 import { useAssetIdentityNavigation } from '@/hooks/use-asset-identity-navigation';
 
+function RegexRouteBlocker({ isDirty }: { isDirty: boolean }) {
+  useI18n();
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname === nextLocation.pathname) return false;
+    return isDirty;
+  });
+  if (blocker.state !== 'blocked') return null;
+  return (
+    <AlertDialog open onOpenChange={(open) => { if (!open) blocker.reset(); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{tr("放弃未保存的规则集修改？")}</AlertDialogTitle>
+          <AlertDialogDescription>{tr("当前规则集有未保存的修改，离开后将丢失这些修改。")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel autoFocus onClick={() => blocker.reset()}>{tr("继续编辑")}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => blocker.proceed()}>{tr("放弃修改并离开")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function SafeRegexRouteBlocker({ isDirty }: { isDirty: boolean }) {
+  const router = useContext(UNSAFE_DataRouterContext);
+  return router ? <RegexRouteBlocker isDirty={isDirty} /> : null;
+}
+
 const RegexTool = () => {
   useI18n();
   const { toast } = useToast();
@@ -60,6 +89,16 @@ const RegexTool = () => {
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify({ title: '', rules }));
   const isDirty = JSON.stringify({ title: collectionName, rules }) !== savedSnapshot;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   // 预览区状态
   const [sampleText, setSampleText] = useState('');
@@ -149,13 +188,12 @@ const RegexTool = () => {
       return;
     }
     try {
+      const freshBase = activeCollectionId ? await getRegexCollection(activeCollectionId) : undefined;
       if (cowCharacterId) {
-        // 角色上下文：写时复制决策
-        const base = activeCollectionId ? collections.find((c) => c.id === activeCollectionId) : undefined;
-        if (base) {
+        if (freshBase) {
           const result = await saveAssetWithCow({
             kind: 'regex',
-            baseId: base.id,
+            baseId: freshBase.id,
             reload: getAllRegexCollections,
             characterId: cowCharacterId,
             characterName: cowCharacterName,
@@ -166,8 +204,9 @@ const RegexTool = () => {
           });
           if (!isCurrent()) return;
           savedTitle = result.title;
-          // 原地更新这条历来不提示，与世界书/预设的「已保存」不一致；统一文案是另一件事
-          if (result.action === 'redirect') {
+          if (result.action === 'update') {
+            toast({ title: tr("已保存规则集「{{v0}}」", { v0: result.title }) });
+          } else if (result.action === 'redirect') {
             toast({ title: tr("已更新派生副本「{{v0}}」", { v0: result.title }) });
           } else if (result.action === 'copy') {
             toast({ title: tr("已生成派生副本"), description: tr("「{{v0}}」，原规则集未改动", { v0: result.title }) });
@@ -183,11 +222,10 @@ const RegexTool = () => {
           setActiveCollectionId(item.id);
           toast({ title: tr("已存入资产库并关联「{{v0}}」", { v0: cowCharacterName }) });
         }
-      } else if (activeCollectionId && collections.some((c) => c.id === activeCollectionId)) {
+      } else if (freshBase) {
         // 更新已载入的资产
-        const base = collections.find((c) => c.id === activeCollectionId)!;
         await saveRegexCollection({
-          ...base,
+          ...freshBase,
           title: name,
           rules: savedRules,
           updatedAt: Date.now(),
@@ -207,7 +245,6 @@ const RegexTool = () => {
       await refreshCollections(isCurrent);
     } catch (error) {
       if (!isCurrent()) return;
-      // 含写时复制的重读失败与「资产已被删除」——原先只说「保存失败」，不说为什么
       toast({
         title: tr("保存失败"),
         description: error instanceof Error ? error.message : String(error),
@@ -277,6 +314,7 @@ const RegexTool = () => {
 
   return (
     <AppLayout>
+      <SafeRegexRouteBlocker isDirty={isDirty} />
       <AlertDialog open={!!pendingTarget} onOpenChange={(open) => { if (!open) cancelPending(); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -317,10 +355,15 @@ const RegexTool = () => {
             <Save className="w-4 h-4 mr-1.5" />{tr("存入资产库")}</Button>
         </div>
         <div className="flex items-start gap-4 flex-wrap">
-          {/* 左栏：现有规则管理组件（常驻模式） */}
+          {/* 左栏：现有规则管理组件（常驻模式；编辑资产/角色副本时不改写全局聊天正则） */}
           <section aria-label={tr("正则编辑")} className="min-w-0 basis-[28rem] grow-[3] [&>aside]:w-full">
             <h2 className="mb-2 text-sm font-medium">{tr("编辑当前规则集")}</h2>
-            <RegexSidebar rules={rules} onRulesChange={setRules} isOpen />
+            <RegexSidebar
+              rules={rules}
+              onRulesChange={setRules}
+              isOpen
+              persistToSession={!activeCollectionId && !cowCharacterId}
+            />
           </section>
 
           {/* 右栏 */}
@@ -481,7 +524,7 @@ const RegexTool = () => {
         description={tr("条目将从列表移除。若角色仍引用该规则集，角色页会显示引用失效。")}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         fileTarget={deleteTarget ? { store: 'regexes', id: deleteTarget.id } : undefined}
-            onConfirm={handleDeleteCollection}
+        onConfirm={handleDeleteCollection}
       />
     </AppLayout>
   );

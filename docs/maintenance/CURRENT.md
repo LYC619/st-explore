@@ -1,5 +1,9 @@
 # ST Explorer 当前状态
 
+## 2026-11-27 云端 SillyTavern 直连伴侣窗口与四路子代理全仓审查加固已完成（分支待用户确认打包）
+- 在分支 `feat/cloud-sillytavern-link` 完成「连接云端 SillyTavern 与独立实机伴侣窗口」（免插件直连 ST 1.12–1.18 原生接口、按连接隔离 Cookie/CSRF 会话池、独立实机窗口一键过盾登录、角色卡／聊天／世界书／预设带写前备份一键推回热刷、右下角悬浮胶囊一键收回新楼层），并经四路独立子代理全仓批判性审查完成 B1–B7 七批次修复（专用 WebView 权限边界、语言无关总结文件名前缀、聊天/世界书/预设/阅读包无损往返、Gemini 思维块过滤与 Anthropic 深度指令保序、多窗驻留锁与编辑器草稿防丢、清理静默吞错、补齐至 5,296 条英文词条）。见[设计方案](../superpowers/specs/2026-11-26-cloud-sillytavern-link-design.md)、[全仓审查汇总](../reviews/2026-11-27-multi-agent-critical-review.md)、[执行记录](2026-11-27-cloud-st-and-critical-review.md)。
+- 完整 `verify` 12/12（343 文件 / 2,752 前端单测、Rust 69 + Clippy 零警告、5,296 英文词条 / 6,287 调用）、无头 `smoke`、`cap sync android`、生产浏览器 E2E 14/14、内嵌酒馆与分屏 E2E 62/62（1 原有跳过）全绿。尚未合并 `main`、未推送远端、未打新桌面包；真实云酒馆实机联调待用户桌面验证。
+
 ## 2026-11-26 国际化与公开交付已合入 main、推送远端 CI 并打出新免安装包（待用户验收）
 - 已完成 `F1–F7` 全部补修、去过度防御瘦身及打开故事草稿防冲掉保护（`ba7b570`）：4,984 条英文词条 / 6,016 处调用，统一 `Lorebook`、`Standby`、`Chat styling`，保持内部枚举/标签键/预设导出路径跨语言一致，支持 `?lang=` 深链持久化、零环境变量 `docker compose up` 与 Nginx 全路由安全头。
 - 完整 `verify` 12/12（`verify:web` 10/10 含 340 文件 / 2,734 前端单测、Rust 66 + Clippy）、`cap sync android`、生产浏览器 E2E 14/14、内嵌酒馆与分屏 E2E 62/62（1 原有跳过）全绿。已打出干净免安装包 [2026-11-26-i18n-and-delivery](../../release/2026-11-26-i18n-and-delivery/使用与体验更新.md)（构建 `ba7b570b4e6f`，`dirty:false`，`packaged-not-run`），快进合入 `main` 并推送 `origin/main`；未升版、未打 `v*` 标签、未发公开站。见[审查与收口记录](../reviews/2026-11-26-gemini-i18n-review.md)、[执行记录](2026-11-26-international-release.md)。
@@ -17,11 +21,11 @@
 
 更早的 11月14–20日状态已归档：[本轮开始前状态](history/2026-11-26-current-before-international.md)。执行记录与历史交付保留。
 
-更新：2026-11-26，Antigravity。这里是状态页；过程见执行记录，历史见页末索引。
+更新：2026-11-27，Antigravity。这里是状态页；过程见执行记录，历史见页末索引。
 
 ## 分支、版本与交付
 
-- 当前分支：`main`（已快进合入 `refactor/ux-and-polish` 全部改动并推送 `origin/main`）；恢复时核对实际 HEAD/工作区。未升版、未发 `v*` 标签、未上线公开站。
+- 当前分支：`feat/cloud-sillytavern-link`（基于 `main` `47dd6af` 切出，`origin/main` 未改动）；恢复时核对实际 HEAD/工作区。未合并 `main`、未推送远端、未升版、未打新体验包。
 - 应用版本：`0.9.9`，本轮不提升版本号。
 - 最新体验包：[中英双语与公开交付免安装版](../../release/2026-11-26-i18n-and-delivery/使用与体验更新.md)，源码 `ba7b570b4e6f`，`dirty:false`、`packaged-not-run`（37,948,416 字节，SHA256 `7e14632ad2ffeaa86d6f809163a940c99694daefe7bfffa201139fc43ff767ac`），仅免安装，待用户桌面验收。含 NSIS 安装器的历史双包仍为 `2026-11-22-five-stage-hardening`（`689b19e723b5`）。
 - 本批仅免安装包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
@@ -55,6 +59,7 @@
 
 ## 记录索引
 
+- [云端酒馆直连与四路子代理全仓加固执行记录（feat/cloud-sillytavern-link）](2026-11-27-cloud-st-and-critical-review.md)
 - [国际化与公开产品交付执行记录（main 最新）](2026-11-26-international-release.md)
 - [体验减负与预设重整执行记录（refactor/ux-and-polish）](2026-11-22-ux-and-preset-overhaul.md)
 - [前序体验与文案打磨记录（refactor/ux-and-polish）](2026-11-22-ux-and-playability-overhaul.md)

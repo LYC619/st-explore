@@ -2,10 +2,10 @@
  * 楼层编辑与 swipe 的纯函数（2.0 阶段2）。
  * ST 字段约束（findings.md 二，已核对 ST 源码）：
  * - 消息正文 = mes；重掷候选在 swipes[]，当前选中下标 swipe_id，逐条元数据在 swipe_info[]。
- * - 编辑当前 swipe 必须同步 mes 与 swipes[swipe_id]，否则导回 ST 后一刷新就回到旧文本。
+ * - 编辑当前 swipe 必须同步 mes、name、is_user 与 swipes[swipe_id]，否则导回 ST 后会丢修改。
  * - 切换 swipe 后模型/时间要读 swipe_info[swipe_id]，不能只看顶层字段。
  */
-import type { ChatMessage, ChatSession } from '@/types/chat';
+import type { ChatMessage, ChatSession, STRawMessage } from '@/types/chat';
 import { parseSTDate } from '@/lib/adapters/st/chat-jsonl';
 import { STE_EDIT_SWIPE_FLAG } from '@/lib/adapters/st/reimport-merge';
 
@@ -40,12 +40,21 @@ export function selectSwipe(msg: ChatMessage, targetId: number): ChatMessage {
 }
 
 /**
- * 楼层编辑保存后的同步：把新正文写进 rawData.mes 与 swipes[swipe_id]（若存在），
- * 保证「STE 里改 → 导出 JSONL → 导回 ST」不被旧 swipe 文本顶掉。
+ * 楼层编辑保存后的同步：把新正文、说话人名称与发言角色写进 rawData.mes / name / is_user 与 swipes[swipe_id]，
+ * 保证「STE 里改 → 导出 JSONL / 写回 ST」不会回退到旧说话人或旧候选文本。
  */
 export function syncEditedMessage(updated: ChatMessage): ChatMessage {
   if (!updated.rawData) return updated;
-  const raw = { ...updated.rawData, mes: updated.content };
+  const raw: STRawMessage = {
+    ...updated.rawData,
+    mes: updated.content,
+    is_user: updated.role === 'user',
+  };
+  if (updated.name !== undefined && updated.name.trim()) {
+    raw.name = updated.name;
+  } else {
+    delete raw.name;
+  }
   if (Array.isArray(raw.swipes)) {
     const id = currentSwipeId(updated);
     if (id < raw.swipes.length) {
@@ -69,14 +78,23 @@ export function unhideMessage(message: ChatMessage): ChatMessage {
 
 /**
  * 把一楼设为隐藏（等价 ST 的 /hide）；与 unhideMessage 对称，同步写 is_system。
- * OOC/注释楼本来就靠 is_system 存在，不从这里改——它有自己的显隐开关。
+ * 若原消息无 rawData（如 TXT 导入），必须同时写入 is_user / name / send_date，
+ * 避免被 isTrueSystemMessage 当成无主系统消息在下次解析时永久丢弃。
  */
 export function hideMessage(message: ChatMessage): ChatMessage {
   if (message.hidden || isOOCMessage(message)) return message;
   return {
     ...message,
     hidden: true,
-    rawData: message.rawData ? { ...message.rawData, is_system: true } : { mes: message.content, is_system: true },
+    rawData: message.rawData
+      ? { ...message.rawData, is_system: true }
+      : {
+          ...(message.name ? { name: message.name } : {}),
+          is_user: message.role === 'user',
+          send_date: message.timestamp ?? Date.now(),
+          mes: message.content,
+          is_system: true,
+        },
   };
 }
 

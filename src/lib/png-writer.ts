@@ -1,12 +1,5 @@
 /**
  * 把角色卡 JSON 写回 PNG 的 tEXt chunk（PNG 回写）。
- *
- * 纯浏览器实现，零依赖：手写 PNG chunk extract/encode + CRC32。
- * 参考 _reference/projects/CardForge/web/src/utils/png-utils.js，并修正其只删 `chara`
- * 的疏漏——本实现剥离旧的 `chara` 和 `ccv3` 两种 keyword，避免新旧数据并存被读卡端读到旧的。
- *
- * 与 png-parser.ts 的读取对称：读用 readPngTextChunks(DataView)，写用本文件 encodeChunks。
- * UTF-8 安全：btoa(unescape(encodeURIComponent(...))) 写、TextDecoder('utf-8') 读，中文不乱码。
  */
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -57,20 +50,34 @@ export function crc32(data: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** 从 PNG 二进制提取所有 chunk（不校验签名长度，调用方保证是 PNG） */
+/** 从 PNG 二进制提取所有 chunk（含长度边界与 IEND 完整性校验，防止写出截断损坏 PNG） */
 function extractChunks(data: Uint8Array): PngChunk[] {
+  if (data.length < 8) throw new Error('不是有效的 PNG 文件');
   for (let i = 0; i < 8; i++) {
     if (data[i] !== PNG_SIGNATURE[i]) throw new Error('不是有效的 PNG 文件');
   }
   const chunks: PngChunk[] = [];
   let offset = 8;
+  let sawIend = false;
   while (offset < data.length) {
+    if (offset + 12 > data.length) {
+      throw new Error('PNG 文件不完整或已损坏');
+    }
     const length = readUint32(data, offset);
+    if (offset + 12 + length > data.length) {
+      throw new Error('PNG 文件不完整或已损坏');
+    }
     const type = bytesToLatin1(data.slice(offset + 4, offset + 8));
     const chunkData = data.slice(offset + 8, offset + 8 + length);
     chunks.push({ type, data: chunkData });
     offset += 12 + length;
-    if (type === 'IEND') break;
+    if (type === 'IEND') {
+      sawIend = true;
+      break;
+    }
+  }
+  if (!sawIend) {
+    throw new Error('PNG 文件不完整或已损坏');
   }
   return chunks;
 }
@@ -101,20 +108,14 @@ function textChunkKeyword(chunk: PngChunk): string | null {
   return bytesToLatin1(chunk.data.slice(0, sep));
 }
 
-/**
- * 把角色卡 JSON 写回 PNG，返回新的 PNG 字节。
- * 剥离原有 chara/ccv3 tEXt，写入新的 chara（V2 keyword，ST/V3 客户端均可读）。
- */
 export function embedCharaInPng(originalPng: ArrayBuffer, cardJson: unknown): Uint8Array {
   const chunks = extractChunks(new Uint8Array(originalPng));
 
-  // 移除旧的 chara / ccv3
   const filtered = chunks.filter((c) => {
     const kw = textChunkKeyword(c);
     return kw !== 'chara' && kw !== 'ccv3';
   });
 
-  // 构造新 chara tEXt：keyword + \0 + base64(UTF-8 JSON)
   const jsonStr = JSON.stringify(cardJson);
   const base64Value = btoa(unescape(encodeURIComponent(jsonStr)));
   const keyword = latin1ToBytes('chara');
@@ -124,7 +125,6 @@ export function embedCharaInPng(originalPng: ArrayBuffer, cardJson: unknown): Ui
   charaData[keyword.length] = 0;
   charaData.set(value, keyword.length + 1);
 
-  // 插到 IEND 之前
   const iendIdx = filtered.findIndex((c) => c.type === 'IEND');
   const charaChunk: PngChunk = { type: 'tEXt', data: charaData };
   if (iendIdx !== -1) filtered.splice(iendIdx, 0, charaChunk);
@@ -133,10 +133,8 @@ export function embedCharaInPng(originalPng: ArrayBuffer, cardJson: unknown): Ui
   return encodeChunks(filtered);
 }
 
-/** 生成可下载的 PNG Blob */
 export function embedCharaInPngBlob(originalPng: ArrayBuffer, cardJson: unknown): Blob {
   return new Blob([embedCharaInPng(originalPng, cardJson) as BlobPart], { type: 'image/png' });
 }
 
-// 测试用导出（验证 round-trip）
 export const __test = { extractChunks, encodeChunks, crc32, textChunkKeyword };

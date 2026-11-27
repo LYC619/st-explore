@@ -117,18 +117,33 @@ function buildGeminiModelsUrl(baseUrl: string): string {
     return parsed.toString();
 }
 
-function splitSystemMessages(messages: ChatCompletionMessage[]): {
+/**
+ * Extract only leading contiguous `system` messages into top-level system prompt;
+ * preserve mid/post-conversation `system` blocks (@depth worldbook / post-history instructions)
+ * in-place as `user` messages so their relative depth order is not inverted.
+ */
+function splitLeadingSystemMessages(
+    messages: ChatCompletionMessage[],
+    options: { requireLeadingUser?: boolean } = {},
+): {
     systemText: string;
     conversation: { role: 'user' | 'assistant'; content: string }[];
 } {
     const systemParts: string[] = [];
     const conversation: { role: 'user' | 'assistant'; content: string }[] = [];
+    let seenConversation = false;
     for (const message of messages) {
-        if (message.role === 'system') {
+        if (message.role === 'system' && !seenConversation) {
             if (message.content) systemParts.push(message.content);
+        } else if (message.role === 'system') {
+            if (message.content) conversation.push({ role: 'user', content: message.content });
         } else {
+            seenConversation = true;
             conversation.push({ role: message.role, content: message.content });
         }
+    }
+    if (options.requireLeadingUser && conversation.length > 0 && conversation[0].role === 'assistant') {
+        conversation.unshift({ role: 'user', content: '[对话开始]' });
     }
     return { systemText: systemParts.join('\n\n'), conversation };
 }
@@ -231,7 +246,7 @@ export const openaiAdapter: ProviderAdapter = {
 export const anthropicAdapter: ProviderAdapter = {
     protocol: 'anthropic',
     buildRequest({ config, messages, params, stream, responseSchema }) {
-        const { systemText, conversation } = splitSystemMessages(messages);
+        const { systemText, conversation } = splitLeadingSystemMessages(messages, { requireLeadingUser: true });
         const body: Record<string, unknown> = {
             model: config.model,
             max_tokens: params?.max_tokens ?? 4096,
@@ -336,7 +351,7 @@ export const anthropicAdapter: ProviderAdapter = {
 export const geminiAdapter: ProviderAdapter = {
     protocol: 'gemini',
     buildRequest({ config, messages, params, stream, responseSchema }) {
-        const { systemText, conversation } = splitSystemMessages(messages);
+        const { systemText, conversation } = splitLeadingSystemMessages(messages);
         const contents = (conversation.length ? conversation : [{ role: 'user' as const, content: systemText || '' }]).map(msg => ({
             role: msg.role === 'assistant' ? 'model' : 'user',
             parts: [{ text: msg.content }],
@@ -385,6 +400,7 @@ export const geminiAdapter: ProviderAdapter = {
         for (const item of parts) {
             const part = asObject(item);
             if (!part) return { text: '', truncated: false, error: 'parse' };
+            if (part.thought === true) continue;
             if (part.text !== undefined) {
                 if (typeof part.text !== 'string') return { text: '', truncated: false, error: 'parse' };
                 text += part.text;
@@ -414,6 +430,7 @@ export const geminiAdapter: ProviderAdapter = {
         for (const item of parts) {
             const part = asObject(item);
             if (!part) return { error: 'parse' };
+            if (part.thought === true) continue;
             if (part.text !== undefined) {
                 if (typeof part.text !== 'string') return { error: 'parse' };
                 delta += part.text;

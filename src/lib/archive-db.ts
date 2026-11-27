@@ -241,6 +241,7 @@ export async function deleteArchiveStory(id: string, options?: RemoveOptions): P
         const db = await openDB(); check();
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction(['archiveStories', 'summaries', 'stories', 'roleplayFiles'], 'readwrite');
+          const changed: { store: import('@/lib/idb').StoreName; id: string }[] = [{ store: 'archiveStories', id }];
           let failure: unknown;
           const unsubscribe = subscribeActiveVault(() => {
             if (getVaultEpoch() !== epoch) {
@@ -248,7 +249,7 @@ export async function deleteArchiveStory(id: string, options?: RemoveOptions): P
               try { tx.abort(); } catch { /* already settled */ }
             }
           });
-          tx.oncomplete = () => { unsubscribe(); resolve(); };
+          tx.oncomplete = () => { unsubscribe(); changed.forEach(target => notifyRecordChanged(target.store, target.id)); resolve(); };
           tx.onabort = () => { unsubscribe(); reject(failure ?? tx.error ?? new Error('删除事务失败')); };
           tx.onerror = () => { failure ??= tx.error; };
           tx.objectStore('archiveStories').delete(id);
@@ -258,9 +259,10 @@ export async function deleteArchiveStory(id: string, options?: RemoveOptions): P
               const cursor = request.result;
               if (!cursor) return;
               if (name === 'roleplayFiles') {
-                if (cursor.value.storyId === id) cursor.delete();
+                if (cursor.value.storyId === id) { cursor.delete(); changed.push({ store: name, id: cursor.value.id }); }
               } else if (cursor.value.bookId === id) {
                 cursor.update({ ...cursor.value, bookId: null, autoSaved: false, updatedAt: Date.now() });
+                changed.push({ store: name, id: cursor.value.id });
               }
               cursor.continue();
             };

@@ -19,6 +19,25 @@ export const SUMMARY_KIND_LABELS: Record<SummaryKind, string> = {
   get diy() { return tr("DIY 创作"); },
 };
 
+/** 磁盘文件库固定使用的文件名前缀（与界面语言解耦，切英文不丢文件） */
+export const SUMMARY_STORAGE_PREFIXES: Record<SummaryKind, string> = {
+  volume: '分卷总结',
+  diary: '角色日记',
+  diy: 'DIY 创作',
+};
+
+/** 索引扫描与回收站恢复兼容的中英文前缀集合 */
+export const ALL_SUMMARY_FILE_PREFIXES: readonly string[] = [
+  '分卷总结',
+  '角色日记',
+  'DIY 创作',
+  'Volume summaries',
+  'Character diaries',
+  'DIY writing',
+];
+
+export type SummaryStoragePrefix = (typeof SUMMARY_STORAGE_PREFIXES)[SummaryKind];
+
 /** 生成参数快照：重新生成时按此回填挂载与模板 */
 export interface SummaryGenParams {
   model?: string;

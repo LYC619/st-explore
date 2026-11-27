@@ -18,6 +18,7 @@ import type { NormalizedPreset, PromptBlock } from '@/types/preset';
 import type { WorldBook, WorldBookEntry } from '@/types/worldbook';
 import type { SummaryItem } from '@/types/summary';
 import type { ChatCompletionMessage, SamplingParams } from '@/lib/llm';
+import { isOOCMessage } from '@/lib/chat-edit';
 import {
   substituteVars,
   estimateTokens,
@@ -69,7 +70,7 @@ function speakerName(session: ChatSession, isUser: boolean): string {
     : session.character?.name || 'Character';
 }
 
-/** 从会话取楼层闭区间的消息，转成 chat message（可选带说话人前缀） */
+/** 从会话取楼层闭区间的消息，跳过隐藏楼层与 OOC/系统消息，转成 chat message（可选带说话人前缀） */
 function buildFloorMessages(
   session: ChatSession,
   floorStart: number,
@@ -81,10 +82,11 @@ function buildFloorMessages(
   const out: ChatCompletionMessage[] = [];
   for (let i = lo; i <= hi; i++) {
     const m = session.messages[i];
-    if (!m) continue;
+    if (!m || m.role === 'system' || m.hidden || isOOCMessage(m)) continue;
     const isUser = m.role === 'user' || m.is_user === true;
     const role: Role = isUser ? 'user' : 'assistant';
-    const content = speakerPrefix ? `${speakerName(session, isUser)}: ${m.content}` : m.content;
+    const name = m.name || speakerName(session, isUser);
+    const content = speakerPrefix ? `${name}: ${m.content}` : m.content;
     out.push({ role, content });
   }
   return out;

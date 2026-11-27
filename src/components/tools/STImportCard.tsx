@@ -9,6 +9,7 @@ import { ArchiveRestore, FolderSearch, Loader2 } from 'lucide-react';
 import { STImportProgressDialog } from '@/components/tools/st-import/STImportProgressDialog';
 import { STImportResultDialog } from '@/components/tools/st-import/STImportResultDialog';
 import { STImportSelectionDialog } from '@/components/tools/st-import/STImportSelectionDialog';
+import { CloudSTImportButton } from '@/components/tools/CloudSTImportController';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
@@ -29,6 +30,7 @@ import {
   setAppConfig,
 } from '@/lib/vault/tauri-fs';
 import type { VaultFs } from '@/lib/vault/fs';
+
 import { getActiveVault } from '@/lib/vault/active';
 import { VAULT_CHANGED_EVENT } from '@/lib/vault/vault-registry-store';
 
@@ -306,8 +308,10 @@ export function STImportCard({ onChanged, variant = 'full', root }: STImportCard
           </div>
           <Button variant="outline" size="sm" onClick={handlePick} disabled={scanning || importing}>
             {scanning ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <FolderSearch className="mr-1 h-4 w-4" />}{tr("选择 ST 目录")}</Button>
+          {/* 连接云端按钮放在本地备份按钮之后 */}
           <Button variant="outline" size="sm" onClick={handlePickBackup} disabled={scanning || importing}>
             {scanning ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ArchiveRestore className="mr-1 h-4 w-4" />}{tr("从 SillyTavern 备份导入")}</Button>
+          {isTauri() && <CloudSTImportButton disabled={scanning || importing} onChanged={notifyChanged} />}
         </Card>
       ) : (
         <>
@@ -318,6 +322,7 @@ export function STImportCard({ onChanged, variant = 'full', root }: STImportCard
           {/* 云端/别机导出的 zip 不需要先接目录，设置页也要给这个入口（0826 反馈 1） */}
           <Button variant="outline" size="sm" onClick={handlePickBackup} disabled={scanning || importing}>
             {scanning ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ArchiveRestore className="mr-1 h-4 w-4" />}{tr("从 SillyTavern 备份导入")}</Button>
+          {isTauri() && <CloudSTImportButton disabled={scanning || importing} onChanged={notifyChanged} />}
         </>
       )}
 

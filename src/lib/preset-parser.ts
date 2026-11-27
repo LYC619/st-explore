@@ -129,7 +129,7 @@ export function selectActivePromptOrderGroup(
  * 导出为 ST 兼容预设 JSON 字符串。
  * - mode='full'：保留全部分组与条目（默认）
  * - mode='group'：只保留所选分组（含禁用条目），prompt_order 压成单组
- * - mode='smart'：只保留所选分组里 enabled 的条目，prompt_order 压成单组
+ * - mode='smart'：只保留所选分组里 enabled 的条目（内置 marker 原位保留），prompt_order 压成单组
  * 选组优先 groupIndex（能区分 character_id 重复的分组），否则按 selectActivePromptOrderGroup 匹配。
  */
 export function exportPreset(
@@ -144,21 +144,16 @@ export function exportPreset(
   if (mode !== 'full') {
     const group = (groupIndex !== undefined ? np.promptOrder[groupIndex] : undefined)
       ?? selectActivePromptOrderGroup(np, activeCharacterId);
-    const keptOrder = mode === 'group'
-      ? (group?.order ?? [])
-      : (group?.order ?? []).filter((o) => o.enabled);
-    const keptIds = new Set(keptOrder.map((o) => o.identifier));
-    // ST 内置 marker（chatHistory/worldInfo/charDescription 等）即便未启用也必须保留，
-    // 否则 ST 重新加载预设时会判定缺失并重置为默认，破坏用户配置。
-    prompts = np.prompts.filter((p) => keptIds.has(p.identifier) || p.marker === true);
-    // prompt_order 也要保留 marker 条目（以原启用状态），否则块在 prompts 里却不在 order 里，
-    // 与 ST 原生行为（禁用块以 enabled:false 留在 order）不一致，导致插槽位置丢失。
-    const markerOrder = (group?.order ?? []).filter((o) => {
-      if (keptIds.has(o.identifier)) return false; // 已在 keptOrder 里
-      const block = np.prompts.find((p) => p.identifier === o.identifier);
-      return block?.marker === true;
+    const blockMap = new Map(np.prompts.map((p) => [p.identifier, p]));
+    // ST 内置 marker（chatHistory/worldInfo/charDescription 等）即便未启用也必须原位保留在 order 与 prompts 中，
+    // 否则 ST 重新加载预设时会判定缺失或插槽跑到末尾破坏上下文组装顺序。
+    const finalOrder = (group?.order ?? []).filter((o) => {
+      if (mode === 'group' || o.enabled) return true;
+      return blockMap.get(o.identifier)?.marker === true;
     });
-    promptOrder = [{ character_id: group?.character_id ?? activeCharacterId ?? DEFAULT_CHARACTER_ID, order: [...keptOrder, ...markerOrder] }];
+    const keptIds = new Set(finalOrder.map((o) => o.identifier));
+    prompts = np.prompts.filter((p) => keptIds.has(p.identifier) || p.marker === true);
+    promptOrder = [{ character_id: group?.character_id ?? activeCharacterId ?? DEFAULT_CHARACTER_ID, order: finalOrder }];
   }
 
   const extensions = buildExtensions(np);

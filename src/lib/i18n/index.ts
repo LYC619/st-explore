@@ -63,6 +63,7 @@ export function syncDocumentLanguage(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
+    if (event.storageArea && event.storageArea !== localStorage) return;
     if (event.key === LOCALE_STORAGE_KEY || event.key === null) {
       setLocale(detectLocale(event.newValue, navigator.languages), false);
     }

@@ -11,6 +11,7 @@ import { AppLayout } from "@/components/AppLayout";
 import { THEME_KEYS, DEFAULT_THEME } from "@/lib/theme";
 import { RoleplayWorkspace } from '@/components/roleplay/RoleplayWorkspace';
 import { ApiConfigSyncObserver } from '@/components/ai-tools/ApiConfigSyncObserver';
+import { CloudCapsuleObserver } from '@/components/tools/CloudCapsuleObserver';
 import { RouteErrorBoundary } from '@/components/AppErrorBoundary';
 
 // 路由级代码分割：每个页面单独打包，首屏只加载首页所需 chunk。
@@ -104,6 +105,7 @@ const App = () => {
       <Toaster />
       <Sonner />
       <ApiConfigSyncObserver />
+      <CloudCapsuleObserver />
       <VaultGate>
         <MigrationNotice>
         <RouterProvider router={router} />

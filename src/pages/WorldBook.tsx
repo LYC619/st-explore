@@ -41,6 +41,7 @@ import { useAssetIdentityNavigation } from '@/hooks/use-asset-identity-navigatio
 import { useWorldbookAutosave } from '@/hooks/use-worldbook-autosave';
 import { getVaultEpoch } from '@/lib/vault/active';
 import { WorldBookSaveBoundary } from '@/components/worldbook/WorldBookSaveBoundary';
+import { CloudBoundAssetPushButton } from '@/components/tools/CloudAssetActions';
 
 const undoAction = (undo: () => void) => <ToastAction altText={tr("撤销")} onClick={undo}>{tr("撤销")}</ToastAction>;
 
@@ -623,6 +624,7 @@ export default function WorldBookPage() {
             fileTarget={deleteTarget ? { store: 'worldbooks', id: deleteTarget.id } : undefined}
             onConfirm={handleDeleteStaged}
           />
+          {activeTab === 'edit' && <CloudBoundAssetPushButton sourcePath={savedItems.find(it => it.id === currentItemId)?.sourcePath} kind="worldbook" worldbook={worldbook} fallbackName={filename} onBeforePush={async () => { await autosave.flush(); return !autosave.error; }} />}
         </WorldBookHeader>
 
         {/* Body */}

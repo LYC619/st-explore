@@ -56,9 +56,11 @@ interface RegexSidebarProps {
   readOnly?: boolean;
   /** 当前滚动容器内，上方阅读/工作台工具栏实际占用高度。 */
   stickyTop?: number;
+  /** 是否把规则修改同步写入全局当前聊天正则会话（编辑独立资产/角色写时复制副本时设为 false） */
+  persistToSession?: boolean;
 }
 
-export function RegexSidebar({ rules, onRulesChange, isOpen, onClose, onPreviewChange, previewId = null, onApplyToOriginal, readOnly = false, stickyTop = 0 }: RegexSidebarProps) {
+export function RegexSidebar({ rules, onRulesChange, isOpen, onClose, onPreviewChange, previewId = null, onApplyToOriginal, readOnly = false, stickyTop = 0, persistToSession = true }: RegexSidebarProps) {
   useI18n();
   const { toast } = useToast();
   const { isCompact } = useViewport();
@@ -112,8 +114,7 @@ export function RegexSidebar({ rules, onRulesChange, isOpen, onClose, onPreviewC
   // 仅在用户主动增删改规则/导入/切预设时同步更新全局自定义正则，禁止挂载时用旧故事固化规则反向清空全局！
   const commitRulesChange = (nextRules: RegexRule[]) => {
     if (readOnly) return;
-    saveCustomRegexRules(nextRules);
-    saveBuiltinRuleStates(nextRules);
+    if (persistToSession) { saveCustomRegexRules(nextRules); saveBuiltinRuleStates(nextRules); }
     onRulesChange(nextRules);
   };
 

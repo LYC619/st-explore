@@ -1,3 +1,4 @@
+import { tr, formatList } from '@/lib/i18n';
 import { BUILTIN_PROMPTS } from './builtin-prompt-defaults';
 
 export { BUILTIN_PROMPTS } from './builtin-prompt-defaults';
@@ -6,7 +7,7 @@ const PREFIX = 'ste-builtin-prompt:';
 
 function definition(id: string) {
   const result = BUILTIN_PROMPTS.find(prompt => prompt.id === id);
-  if (!result) throw new Error(`未知内置提示词：${id}`);
+  if (!result) throw new Error(tr("未知内置提示词：{{v0}}", { v0: id }));
   return result;
 }
 
@@ -16,9 +17,9 @@ export function getBuiltinPromptDefault(id: string): string {
 
 export function validateBuiltinPrompt(id: string, content: string): string | null {
   const prompt = definition(id);
-  if (!content.trim()) return '提示词不能为空；如需撤销修改，请恢复默认。';
+  if (!content.trim()) return tr("提示词不能为空；如需撤销修改，请恢复默认。");
   const missing = prompt.required?.filter(token => !content.includes(token)) ?? [];
-  return missing.length ? `请保留必要变量或输出字段：${missing.join('、')}` : null;
+  return missing.length ? tr("请保留必要变量或输出字段：{{v0}}", { v0: formatList(missing) }) : null;
 }
 
 /** App-level preferences, shared across vaults, like the pre-existing worldbook/tree editors. */

@@ -22,14 +22,21 @@ export interface AbsIO {
   writeText(path: string, content: string): Promise<void>;
 }
 
-/** 跨浏览器/桌面端错误适配：只有明确的“文件不存在”才允许首写继续。 */
+/**
+ * 跨运行时严格缺失判定：仅当明确确认「来源盘/角色存在，唯独目标叶文件尚未创建」时返回 true；
+ * 绝不把云酒馆网关异常（STCloudException）、外置盘掉线或权限报错误判为首写而跳过写前备份。
+ */
 export function isMissingFileError(error: unknown): boolean {
   if (error && typeof error === 'object') {
     const value = error as { code?: unknown; name?: unknown };
+    if (value.name === 'STCloudException') return false;
     if (value.code === 'ENOENT' || value.name === 'NotFoundError') return true;
   }
-  const message = String(error instanceof Error ? error.message : error).toLowerCase();
-  return /enoent|not found|no such file|cannot find|找不到|不存在/.test(message);
+  const message = String(error instanceof Error ? error.message : error);
+  if (/授权目录不存在|拒绝访问|权限|offline|STE_SOURCE_ROOT_OFFLINE/i.test(message)) return false;
+  return /^STE_ABS_NOT_FOUND:/.test(message)
+    || /^读取文件失败 .+: 不存在$/.test(message)
+    || /\bENOENT\b|no such file or directory/i.test(message);
 }
 
 /** 备份文件名：可按字典序排出时间序（本地时区） */
@@ -56,12 +63,6 @@ export interface WritebackOutcome {
   warning?: string;
 }
 
-/**
- * 两类备份各留各的版数：普通写回备份 WRITEBACK_KEEP 版、恢复保护备份 RESTORE_KEEP 版。
- * 文件名前缀是可字典序排序的时间戳，因此同类里排在前面的就是最旧的。
- * 返回被删掉的库内相对路径，供调用方同步历史里的恢复入口。
- * 抛错由调用方转成警告：备份文件已经落地，清理失败不该反过来推翻已完成的写入。
- */
 async function pruneBackups(vaultFs: VaultFs, dir: string): Promise<string[]> {
   const names = (await vaultFs.list(dir))
     .filter((entry) => !entry.isDir && entry.name.endsWith('.jsonl'))
@@ -81,11 +82,6 @@ async function pruneBackups(vaultFs: VaultFs, dir: string): Promise<string[]> {
   return removed;
 }
 
-/**
- * 历史留 WRITEBACK_HISTORY_MAX 条，文件只留 WRITEBACK_KEEP + RESTORE_KEEP 份，两者必然对不齐。
- * 修剪掉文件的记录保留时间与楼数（写回历史本身有价值），但去掉指向已删文件的恢复入口，
- * 免得界面给出一个点了必然报错的按钮。
- */
 function dropPrunedBackups(records: WritebackRecord[] | undefined, pruned: string[]): WritebackRecord[] {
   if (!records?.length || !pruned.length) return records ?? [];
   const gone = new Set(pruned);
@@ -101,7 +97,9 @@ export async function performWriteback(
   story: ArchiveStory,
   now = Date.now(),
 ): Promise<WritebackOutcome> {
-  if (!story.characterId || !story.sourcePath) throw new Error('仅已绑定 ST 原路径的故事可写回');
+  if (!story.characterId || !story.sourcePath || story.sourcePath.startsWith('st-backup://')) {
+    throw new Error('仅已绑定 ST 原路径的故事可写回');
+  }
   const dir = `${BACKUP_ROOT}/${story.id}`;
   let backupFile: string | undefined;
   let warning: string | undefined;
@@ -111,7 +109,8 @@ export async function performWriteback(
     currentST = await abs.readText(story.sourcePath);
   } catch (error) {
     if (!isMissingFileError(error)) {
-      throw new Error(`读取 ST 源文件失败：${error instanceof Error ? error.message : String(error)}`);
+      if (error && typeof error === 'object' && (error as { name?: unknown }).name === 'STCloudException') throw error;
+      throw new Error(`读取 ST 源文件失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
   if (currentST !== undefined) {
@@ -168,14 +167,15 @@ export async function restoreBackup(
   backupFile: string,
   now = Date.now(),
 ): Promise<RestoreOutcome> {
-  if (!story.sourcePath) throw new Error('故事未绑定 ST 原路径');
+  if (!story.sourcePath || story.sourcePath.startsWith('st-backup://')) throw new Error('故事未绑定 ST 原路径');
   const backup = await vaultFs.readText(backupFile);
   let currentST: string | undefined;
   try {
     currentST = await abs.readText(story.sourcePath);
   } catch (error) {
     if (!isMissingFileError(error)) {
-      throw new Error(`读取当前 ST 文件失败：${error instanceof Error ? error.message : String(error)}`);
+      if (error && typeof error === 'object' && (error as { name?: unknown }).name === 'STCloudException') throw error;
+      throw new Error(`读取当前 ST 文件失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
   const dir = `${BACKUP_ROOT}/${story.id}`;
@@ -183,7 +183,6 @@ export async function restoreBackup(
   if (currentST !== undefined) {
     const protectionFile = `${dir}/${restoreProtectionFileName(now)}`;
     await vaultFs.writeText(protectionFile, currentST);
-    // 楼数取保护文件里 ST 侧的实际内容，不能用库内故事的楼数——两边可能早就不一样了
     protection = { at: now, kind: 'restore', floors: parseJsonl(currentST).messages.length, backupFile: protectionFile };
   }
   await abs.writeText(story.sourcePath, backup);

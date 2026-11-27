@@ -303,7 +303,7 @@ export function CharacterHeader({ character, norm, onPatch, onSelectTab, collaps
               <CollapsibleTags count={tagDraft.length}>
               {tagDraft.map((t) => (
                 <Badge key={t} variant="secondary" className="gap-1 font-normal shrink-0">
-                  {normalizeRatingTag(t)}
+                  {tr(normalizeRatingTag(t))}
                   <button
                     onClick={() => { void setTagChecked(t, false); }}
                     aria-label={tr("删除标签 {{v0}}", { v0: normalizeRatingTag(t) })}
@@ -350,7 +350,7 @@ export function CharacterHeader({ character, norm, onPatch, onSelectTab, collaps
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                   {quickTagCategories.map((cat) => (
                     <section key={cat} className="min-w-0 rounded-md border border-[color:var(--hairline-inner)] p-2">
-                      <p className="mb-1.5 truncate text-xs font-semibold text-[color:var(--text-primary)]" title={cat}>{cat}</p>
+                      <p className="mb-1.5 truncate text-xs font-semibold text-[color:var(--text-primary)]" title={tr(cat)}>{tr(cat)}</p>
                       <div className="space-y-0.5">
                       {quickTagOptions.filter((option) => option.category === cat && option.raw !== '评价/未评分').map((option) => {
                         const raw = option.raw;
@@ -367,7 +367,7 @@ export function CharacterHeader({ character, norm, onPatch, onSelectTab, collaps
                                 else void setTagChecked(raw, checked === true);
                               }}
                             />
-                            <span className="min-w-0 flex-1 truncate" title={option.label}>{option.label}</span>
+                            <span className="min-w-0 flex-1 truncate" title={tr(option.label)}>{tr(option.label)}</span>
                           </label>
                         );
                       })}
@@ -389,7 +389,7 @@ export function CharacterHeader({ character, norm, onPatch, onSelectTab, collaps
             <DialogTitle>{tr("编辑展示信息")}</DialogTitle>
             <DialogDescription>{tr("只改 STE 里的本地展示，不写回角色卡文件。")}</DialogDescription>
           </DialogHeader>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <Label className="text-xs text-muted-foreground">{tr("展示名")}</Label>
               <Input value={metaDraft.name} onChange={(e) => setMetaDraft({ ...metaDraft, name: e.target.value })} placeholder={character.name} className="mt-1" />
@@ -416,7 +416,7 @@ export function CharacterHeader({ character, norm, onPatch, onSelectTab, collaps
       <AlertDialog open={!!tierConfirm} onOpenChange={(open) => !open && setTierConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tr("标记为「{{v0}}」= 打个分", { v0: tierConfirm?.tier })}</AlertDialogTitle>
+            <AlertDialogTitle>{tr("标记为「{{v0}}」= 打个分", { v0: tierConfirm ? tr(tierConfirm.tier) : '' })}</AlertDialogTitle>
             <AlertDialogDescription>{tr("评价档位与评分联动：确认后写入评分（0.5 步进），档位标签随评分自动更新。")}</AlertDialogDescription>
           </AlertDialogHeader>
           {tierConfirm && (

@@ -399,9 +399,13 @@ export async function scanSTUserDir(
         world_info_settings?: { world_info?: { globalSelect?: unknown; charLore?: unknown } };
       };
       parsedSettings = settings;
-      const scripts = settings.extensions?.regex;
+      const rawExtSettings = settings.extension_settings as { regex?: unknown[] } | undefined;
+      const scripts = Array.isArray(settings.extensions?.regex)
+        ? settings.extensions.regex
+        : rawExtSettings?.regex;
       if (Array.isArray(scripts) && scripts.length > 0) regex = { path: settingsPath, count: scripts.length };
-      const worldInfo = settings.world_info_settings?.world_info;
+      const topWorldInfo = settings.world_info as { globalSelect?: unknown; charLore?: unknown } | undefined;
+      const worldInfo = settings.world_info_settings?.world_info ?? topWorldInfo;
       const characterWorldbooks = Array.isArray(worldInfo?.charLore)
         ? worldInfo.charLore.flatMap((item) => {
             if (!item || typeof item !== 'object') return [];
@@ -678,6 +682,10 @@ export interface STImportSummary {
 
 /** ST 绝对来源路径：所选根（去尾部分隔符）+ '/' + 相对路径，与 createTauriFs 实际读的路径一致 */
 function sourcePathOf(stRoot: string, rel: string): string {
+  const cleanRoot = /(?:^|[\\/])ste-st-import-\d+-[a-z0-9-]+(?:[\\/]|$)/i.test(stRoot)
+    ? 'st-backup://archive'
+    : stRoot.replace(/[\\/]+$/, '');
+  if (cleanRoot) return `${cleanRoot}/${rel}`;
   return `${stRoot.replace(/[\\/]+$/, '')}/${rel}`;
 }
 
@@ -1230,7 +1238,8 @@ export async function importSelected(
         const settings = JSON.parse(await stFs.readText(plan.regex.path)) as {
           extensions?: { regex?: unknown[] };
         };
-        const rules = parseSTRegexImport(settings.extensions?.regex ?? []);
+        const rawSettings = settings as Record<string, unknown> & { extension_settings?: { regex?: unknown[] } };
+        const rules = parseSTRegexImport(settings.extensions?.regex ?? rawSettings.extension_settings?.regex ?? []);
         if (rules.length === 0) throw new Error('settings.json 里没有全局正则脚本');
         const item = { ...buildRegexCollection('ST 全局正则', rules), sourcePath: src };
         await saveRegexCollection(item);
@@ -1298,7 +1307,7 @@ export async function importSelected(
       // 这是应用维护的导入规则说明；每次导入刷新，避免升级后旧库继续展示过时范围。
       await vaultFs.writeText(guidePath, ST_IMPORT_GUIDE);
       await vaultFs.writeText('说明/SillyTavern 最近一次导入.json', JSON.stringify({
-        sourceRoot: plan.sourceLabel ?? plan.stRoot,
+        sourceRoot: plan.sourceLabel ?? (/(?:^|[\\/])ste-st-import-\d+-[a-z0-9-]+(?:[\\/]|$)/i.test(plan.stRoot) ? 'st-backup://archive' : plan.stRoot),
         importedAt: new Date().toISOString(),
         summary,
       }, null, 2));

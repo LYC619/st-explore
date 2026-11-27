@@ -20,7 +20,7 @@ import type { StoreName } from '@/lib/idb';
 import type { BaseRecord, PutOptions, Repo } from '@/lib/repo/idb-repo';
 import type { ArchiveCharacter, ArchiveStory } from '@/types/archive';
 import type { SummaryItem, SummaryTemplate } from '@/types/summary';
-import { SUMMARY_KIND_LABELS } from '@/types/summary';
+import { ALL_SUMMARY_FILE_PREFIXES, SUMMARY_STORAGE_PREFIXES } from '@/types/summary';
 import type { StoryTree } from '@/types/story-tree';
 import type { WorldBookItem, WorldBook } from '@/types/worldbook';
 import type { PresetItem } from '@/types/preset';
@@ -302,7 +302,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
         if (p === from || p.startsWith(from + '/')) {
           m.set(id, to + p.slice(from.length));
           // Reads that captured the old path must not be joined after a move.
-          invalidate(store, id);
+          invalidate(store, id, false);
         }
       }
     }
@@ -442,7 +442,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
     await summaries.save();
     // 3. 记录文件（总结 md + 故事树 json）：全部故事候选目录 + 临时/记录
     //    故事被删后遗留在原文件夹里的记录也要扫到，所以扫候选目录而非仅已索引的故事目录
-    const summaryLabels = Object.values(SUMMARY_KIND_LABELS);
+    const summaryLabels = ALL_SUMMARY_FILE_PREFIXES;
     const identities = new StorySummaryIndex(fs, '.ste-control/index/record-identities-v2.json');
     await identities.load();
     await mapLimit([...storyDirs, DIR_TEMP_RECORDS], IO_LIMIT, async (dir) => {
@@ -774,7 +774,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
         return putCard(rec as CardItem);
       case 'summaries': {
         const r = rec as SummaryItem;
-        const stem = `${SUMMARY_KIND_LABELS[r.kind]}·${safeName(r.title)}`;
+        const stem = `${SUMMARY_STORAGE_PREFIXES[r.kind]}·${safeName(r.title)}`;
         return putSingleFile(store, r.id, recordParent(r.bookId), stem, '.md', serializeMd(rec));
       }
       case 'stories': {
@@ -892,13 +892,13 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
           const path = of(store).get(item.id);
           if (path) await recoverCharacter(item.id, path, true);
         }
-        invalidate(store, item.id);
+        invalidate(store, item.id, false);
         try { await putRecord(store, item, opts); }
         catch (error) { maintenanceRecovered = false; throw error; }
         finally {
           // Catalog reads can overlap the asynchronous write and observe the old
           // file. The next get after put resolves must read the committed record.
-          invalidate(store, item.id);
+          invalidate(store, item.id, true);
         }
       }); },
       remove(id, options) { return mutate(async () => {
@@ -912,7 +912,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
           const path = of(store).get(id);
           if (path && !(await fs.stat(path)).exists) of(store).delete(id);
         }
-        invalidate(store, id);
+        invalidate(store, id, false);
         try {
           if (options) {
             const removed = await executeFileRemoval(backend, store, id, options);
@@ -928,7 +928,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
           }
           throw error;
         }
-        finally { invalidate(store, id); }
+        finally { invalidate(store, id, true); }
       }); },
     };
   }
@@ -1052,7 +1052,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
         for (const entry of await fs.list(stagedDirectory)) {
           if (entry.isDir) continue;
           let store: 'summaries' | 'stories' | undefined;
-          if (entry.name.endsWith('.md') && Object.values(SUMMARY_KIND_LABELS).some(label => entry.name.startsWith(label + '·'))) store = 'summaries';
+          if (entry.name.endsWith('.md') && ALL_SUMMARY_FILE_PREFIXES.some(label => entry.name.startsWith(label + '·'))) store = 'summaries';
           else if (entry.name.startsWith(TREE_PREFIX) && entry.name.endsWith('.json')) store = 'stories';
           if (!store) continue;
           const content = await fs.readText(joinPath(stagedDirectory, entry.name));

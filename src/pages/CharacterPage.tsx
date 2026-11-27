@@ -57,6 +57,7 @@ import { preloadRoleplayPage } from '@/components/roleplay/RoleplayWorkspace';
 import {
   closeDetachedTavernWindow,
   getRoleplaySessionSnapshot,
+  isStoryOpenInRoleplay,
   launchRoleplayTarget,
   reserveDetachedWindowForAsyncAction,
   setRoleplayOpenChat,
@@ -97,6 +98,7 @@ import { StoryListSection } from '@/components/character/StoryListSection';
 import { ReadingPackExportDialog } from '@/components/character/ReadingPackExportDialog';
 import { StoryRecordsView, type RecordViewKind } from '@/components/character/StoryRecordsView';
 import { CharacterCardEditSection } from '@/components/character/CharacterCardEditSection';
+import { CloudCharacterActions } from '@/components/tools/CloudAssetActions';
 import { GreetingsSection } from '@/components/character/GreetingsSection';
 import { LOADING_LABEL } from '@/lib/ui-copy';
 
@@ -550,6 +552,15 @@ const CharacterPage = () => {
 
   /** 删除角色及其故事、记录和角色自有文件；共享资产仍保留。 */
   const handleConfirmDeleteChar = async (options: RemoveOptions) => {
+    const activeSession = getRoleplaySessionSnapshot();
+    if (stories.some((s) => isStoryOpenInRoleplay(activeSession, s.id))) {
+      if (activeSession.generating || activeSession.closing) {
+        toast({ title: tr("无法删除正在对话中的角色"), description: tr("请先在酒馆窗口停止生成并关闭对话后再删除。"), variant: 'destructive' });
+        return false;
+      }
+      if (!closeDetachedTavernWindow()) return false;
+      setRoleplayOpenChat(null);
+    }
     if (!character) return;
     try {
       await deleteCharacter(character.id, options);
@@ -928,6 +939,7 @@ const CharacterPage = () => {
                    })
                    .finally(() => { playStartLock.current = false; setStartingPlay(false); });
                }}><MessageSquare className="mr-1 h-3.5 w-3.5" />{startingPlay ? tr("正在打开…") : tr("新开聊天")}</Button>}
+               <CloudCharacterActions character={character} onBeforePush={ensureLatestSavedCharacter} />
                {/* 导出阅读包：只在故事 tab 且有故事时给——包的主体就是故事正文，
                    空卡导出一个只有卡面的包没有意义 */}
                {activeTab === 'stories' && stories.length > 0 && (
@@ -985,9 +997,10 @@ const CharacterPage = () => {
                     <button
                       type="button"
                       className={cn(
-                        'rounded-md px-2 py-1 transition-colors',
+                        'tap-target rounded-md px-2 py-1 transition-colors',
                         storySubView === 'list' ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                       )}
+                      aria-pressed={storySubView === 'list'}
                       onClick={() => setStorySubView('list')}
                     >{tr("故事列表")}</button>
                     <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/50" />
@@ -996,9 +1009,10 @@ const CharacterPage = () => {
                         type="button"
                         key={v.key}
                         className={cn(
-                          'rounded-md px-2 py-1 transition-colors',
+                          'tap-target rounded-md px-2 py-1 transition-colors',
                           storySubView === v.key ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                         )}
+                        aria-pressed={storySubView === v.key}
                         onClick={() => setStorySubView(v.key)}
                       >
                         {v.label}
@@ -1025,7 +1039,7 @@ const CharacterPage = () => {
                     <StoryListSection
                       stories={sortedStories}
                       activeStoryId={readingStoryId}
-                      liveDetachedStoryId={roleplaySession.detached ? roleplaySession.openChat?.id : null}
+                      liveDetachedStoryId={roleplaySession.openChat && roleplaySession.openChat.epoch === getVaultEpoch() ? roleplaySession.openChat.id : null}
                       onRead={openReader}
                       onProcess={(sid) => goWorkspace(sid)}
                       onExport={(sid) => goWorkspace(sid, 'io')}

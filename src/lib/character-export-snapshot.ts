@@ -1,7 +1,9 @@
 import type { ArchiveCharacter } from '@/types/archive';
 import { getCharacter } from '@/lib/archive-db';
 import { getWorldBook } from '@/lib/worldbook-db';
+import { getRegexCollection } from '@/lib/regex-db';
 import { worldBookToCharacterBook } from '@/lib/character-book';
+import { ruleToSTScript } from '@/lib/st-regex-interop';
 import { embedCharaInPng } from '@/lib/png-writer';
 import { getVaultEpoch } from '@/lib/vault/active';
 
@@ -18,7 +20,21 @@ export async function buildCharacterExportSnapshot(characterId: string, worldboo
   const snapshot = structuredClone(current);
   const refs = (current.assets ?? []).filter(ref => ref.kind === 'worldbook');
   const embedded = refs.filter(ref => ref.relations?.includes('embedded'));
-  const candidates = [...new Set((embedded.length ? embedded : refs.filter(ref => ref.relations?.includes('primary'))).map(ref => ref.assetId))];
+  let candidates = [...new Set((embedded.length ? embedded : refs.filter(ref => ref.relations?.includes('primary'))).map(ref => ref.assetId))];
+
+  // 兼容存量库中内嵌世界书漏标 relations: ['embedded'] 的旧记录
+  if (candidates.length === 0 && refs.length > 0) {
+    const fallbackEmbedded: string[] = [];
+    for (const ref of refs) {
+      const wb = await getWorldBook(ref.assetId);
+      check();
+      if (wb?.embedded?.characterId === current.id || (wb?.derived?.characterId === current.id && refs.length === 1)) {
+        fallbackEmbedded.push(ref.assetId);
+      }
+    }
+    candidates = [...new Set(fallbackEmbedded)];
+  }
+
   if (worldbookId && !candidates.includes(worldbookId)) throw new Error('所选世界书不在当前角色的可导出绑定中');
   if (!worldbookId && candidates.length > 1) {
     const choices = await Promise.all(candidates.map(async id => ({ id, title: (await getWorldBook(id))?.title ?? `缺失世界书 (${id})` })));
@@ -32,6 +48,27 @@ export async function buildCharacterExportSnapshot(characterId: string, worldboo
     data.character_book = worldBookToCharacterBook(book.worldbook, book.title);
     data.extensions = { ...(data.extensions && typeof data.extensions === 'object' ? data.extensions : {}), world: book.title };
   }
+
+  // 同步回写角色内嵌正则（含写时复制切换后的正则规则集）
+  const regexRefs = (current.assets ?? []).filter(ref => ref.kind === 'regex' && ref.relations?.includes('embedded'));
+  if (regexRefs.length > 0) {
+    const mergedScripts = [];
+    for (const rxRef of regexRefs) {
+      const col = await getRegexCollection(rxRef.assetId);
+      check();
+      if (col) {
+        mergedScripts.push(...col.rules.map(ruleToSTScript));
+      }
+    }
+    if (mergedScripts.length > 0 || (await getRegexCollection(regexRefs[0].assetId)) !== undefined) {
+      const data = snapshot.card.data ?? snapshot.card;
+      data.extensions = {
+        ...(data.extensions && typeof data.extensions === 'object' ? data.extensions : {}),
+        regex_scripts: mergedScripts,
+      };
+    }
+  }
+
   if (snapshot.pngBase64) {
     const original = Uint8Array.from(atob(snapshot.pngBase64), ch => ch.charCodeAt(0));
     const bytes = embedCharaInPng(original.buffer, snapshot.card);

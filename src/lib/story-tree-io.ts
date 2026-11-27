@@ -1,7 +1,7 @@
 /**
  * 故事树 JSON 导入/导出（备份、跨设备/好友间分享）。
  * 导出包一层格式头便于识别；导入做防御性校验与逐字段兜底，
- * parentId 指向不存在节点时归为根，绝不让坏数据进树。
+ * parentId 指向不存在节点或形成环路时归为根，绝不让坏数据进树。
  */
 
 import type { StoryNode, StoryTree } from '@/types/story-tree';
@@ -66,10 +66,28 @@ export function parseStoryTreeJSON(text: string): ParsedTreeImport {
   }
 
   const nodes = rawNodes.map((rn) => sanitizeNode(rn as Record<string, unknown>));
-  // parentId 指向不存在的节点 → 归为根，防止整棵子树凭空消失
+  // parentId 指向不存在的节点或自身 → 归为根，防止整棵子树消失或成环
   for (const n of nodes) {
-    if (n.parentId !== null && !seen.has(n.parentId)) n.parentId = null;
+    if (n.parentId !== null && (!seen.has(n.parentId) || n.parentId === n.id)) {
+      n.parentId = null;
+    }
   }
+  // 检测跨节点祖先环（如 a -> b -> a），一旦发现环路将当前节点的 parentId 断开归根
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const n of nodes) {
+    if (n.parentId === null) continue;
+    const pathVisited = new Set<string>([n.id]);
+    let cur = byId.get(n.parentId);
+    while (cur) {
+      if (pathVisited.has(cur.id)) {
+        n.parentId = null;
+        break;
+      }
+      pathVisited.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+  }
+
   const title = typeof o.title === 'string' && o.title.trim() ? o.title.trim() : '导入的故事树';
   return { ok: true, title, nodes };
 }

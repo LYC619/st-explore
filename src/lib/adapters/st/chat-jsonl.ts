@@ -33,10 +33,7 @@ export function parseSTDate(value: unknown): number | undefined {
 /**
  * 区分「真·系统提示」和「被 Hide 的真实楼层」。
  * ST 的「Hide message」是把 is_system 置 true 持久化的（不是加 extra.hidden），
- * 与 /sys、/comment 等注入型系统消息共用 is_system 字段。一刀切丢弃 is_system 会连
- * 被隐藏的开场白/正常楼层一起丢掉（表现为「导入缺失、后面内容看似顶掉前面」）。
- * 返回 true = 真系统提示，应跳过；false = 只是被隐藏的真实楼层，应导入并标 hidden。
- * 判据（满足任一即真系统）：mes 为空 / 既无 name 又无 is_user（纯注入）/ extra.type ∈ {narrator,system}。
+ * 与 /sys、/comment 等注入型系统消息共用 is_system 字段。
  */
 export function isTrueSystemMessage(raw: {
   mes?: string; content?: string; message?: string;
@@ -96,9 +93,8 @@ export function parseJsonl(content: string): {
 
 /**
  * 把会话序列化回 ST JSONL（首行元数据 + 每消息一行），与 parseJsonl 互逆。
- * 供文件库派生的「ST 工作版」（聊天.jsonl / 分支·X.jsonl，只写不读）使用。
- * 与 ExportButton.exportAsJsonl 不同：这里不做正则清理、不去 swipes——工作版要无损，
- * rawData 原样输出；无 rawData 的消息合成最小字段（name/is_user/send_date/mes）。
+ * 以 rawData 为基底保留 ST 扩展与候选池，但对说话人名称、发言角色、正文、当前激活候选与显隐状态做权威同步，
+ * 避免编辑说话人、隐藏无 rawData 楼层或导入 JSON 后写回丢失。
  */
 export function serializeChatJsonl(session: ChatSession): string {
   const metadata: STMetadata = session.rawMetadata ?? {
@@ -107,12 +103,35 @@ export function serializeChatJsonl(session: ChatSession): string {
   };
   const lines: string[] = [JSON.stringify(metadata)];
   for (const m of session.messages) {
-    const raw: STRawMessage = m.rawData ?? {
-      name: m.name || (m.role === 'user' ? session.user?.name || 'User' : session.character?.name || 'Character'),
-      is_user: m.role === 'user',
-      send_date: m.timestamp ?? Date.now(),
+    const isUser = m.role === 'user';
+    const extraType = (m.rawData?.extra as { type?: unknown } | undefined)?.type;
+    const isSpecialSystem = extraType === 'comment' || extraType === 'narrator';
+    const resolvedName = m.name || (isUser ? session.user?.name || 'User' : session.character?.name || 'Character');
+    const resolvedSendDate = m.rawData
+      ? (m.rawData.send_date ?? m.timestamp)
+      : (m.timestamp ?? session.createdAt ?? Date.now());
+    const raw: STRawMessage = {
+      ...(m.rawData ?? {}),
+      name: resolvedName,
+      is_user: isUser,
+      ...(resolvedSendDate !== undefined ? { send_date: resolvedSendDate } : {}),
       mes: m.content,
     };
+    if (!isSpecialSystem) {
+      if (m.hidden === true || m.role === 'system') {
+        raw.is_system = true;
+      } else if (raw.is_system === true) {
+        raw.is_system = false;
+      }
+    }
+    if (Array.isArray(raw.swipes)) {
+      const idx = typeof raw.swipe_id === 'number' && raw.swipe_id >= 0 ? raw.swipe_id : 0;
+      if (idx < raw.swipes.length) {
+        const nextSwipes = [...raw.swipes];
+        nextSwipes[idx] = m.content;
+        raw.swipes = nextSwipes;
+      }
+    }
     lines.push(JSON.stringify(raw));
   }
   return lines.join('\n');
@@ -130,7 +149,7 @@ export function parseJson(content: string): { messages: ChatMessage[]; metadata?
         id: crypto.randomUUID(),
         role: (item.is_user || item.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
         content: item.mes || item.content || item.message || '',
-        name: item.name || (item.is_user ? 'User' : 'Character'),
+        name: item.name || (item.is_user || item.role === 'user' ? 'User' : 'Character'),
         timestamp: parseSTDate(item.send_date),
         hidden: item.is_system === true,
         rawData: item as STRawMessage,

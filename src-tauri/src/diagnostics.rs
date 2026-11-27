@@ -46,7 +46,7 @@ pub fn redact_path(value: &str) -> String {
 fn known_operation(value: &str) -> &str {
     match value {
         "start" | "end" | "open" | "switch" | "close" | "ready" | "failed" | "error" | "rejection" | "render" | "route" | "request" | "parse" | "waiting" | "timeout" | "cleanup" | "redirected" | "normal" | "unknown" |
-        "vault_list_dir" | "vault_read_text" | "vault_write_text" | "vault_read_binary" | "vault_fingerprint" | "vault_write_binary" | "vault_remove_file" | "vault_trash_file" | "vault_open_path" | "vault_remove_empty_dir" | "vault_rename" | "vault_mkdir" | "vault_stat" | "vault_read_abs_text" | "pick_chat_file" | "save_text_export" | "save_binary_export" | "vault_write_abs_text" | "vault_write_abs_binary" | "vault_pick_authorized_directory" | "config_get" | "config_set" | "config_repair" | "prepare_st_backup_import" | "cleanup_st_backup_import" => value,
+        "vault_list_dir" | "vault_read_text" | "vault_write_text" | "vault_read_binary" | "vault_fingerprint" | "vault_write_binary" | "vault_remove_file" | "vault_trash_file" | "vault_open_path" | "vault_remove_empty_dir" | "vault_rename" | "vault_mkdir" | "vault_stat" | "vault_read_abs_text" | "pick_chat_file" | "save_text_export" | "save_binary_export" | "vault_write_abs_text" | "vault_write_abs_binary" | "vault_pick_authorized_directory" | "config_get" | "config_set" | "config_set_batch" | "config_repair" | "cleanup_orphan_subwindows" | "prepare_st_backup_import" | "cleanup_st_backup_import" | "cloud_tavern_open" | "cloud_tavern_close" | "cloud_tavern_status" | "cloud_tavern_command" | "cloud_tavern_http_request" | "cloud_tavern_reset_http_session" => value,
         _ => "other",
     }
 }
@@ -64,7 +64,7 @@ pub fn sanitize(mut value: Event) -> Event {
     value.source = value.source.map(|s| short_hash(&s));
     value.host = value.host.map(|s| short_hash(&s));
     value.model = value.model.map(|s| short_hash(&s));
-    value.key = value.key.map(|s| if ["stRoot", "vaultRoot", "vaultRegistry", "apiProfiles", "apiActiveProfile", "apiProfilesByVault", "apiScopeByVault"].contains(&s.as_str()) {s} else {"other".into()});
+    value.key = value.key.map(|s| if ["stRoot", "vaultRoot", "vaultRegistry", "apiProfiles", "apiActiveProfile", "apiProfilesByVault", "apiScopeByVault", "stCloudConnections", "stActiveCloudId", "stCloudCredentials"].contains(&s.as_str()) {s} else {"other".into()});
     value
 }
 
@@ -94,7 +94,12 @@ impl LogStore {
         let size = line.len() as u64 + 1;
         if size > self.limit { return Ok(()); }
         let current = self.dir.join("ste.log");
-        if fs::metadata(&current)?.len() + size > self.limit {
+        let existing_len = match fs::metadata(&current) {
+            Ok(meta) => meta.len(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(err) => return Err(err),
+        };
+        if existing_len + size > self.limit {
             let oldest = self.dir.join("ste.2.log");
             if oldest.exists() { fs::remove_file(oldest)?; }
             let previous = self.dir.join("ste.1.log");

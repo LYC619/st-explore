@@ -1,12 +1,5 @@
 /**
  * 角色卡内嵌资产自动识别（2.0 阶段9.5）。
- * ST 的关联逻辑：卡内 character_book 随卡生效、data.extensions.regex_scripts 是
- * 作用域正则。STE 导入卡时把两者各自入资产库，并以 AssetRef 挂到角色的
- * 「关联资产」上——角色页立即可见、可处理（写时复制照常适用）。
- *
- * 只在「新建角色」时提取一次；同一张卡重复手动导入会各建一份（标题相同、id 不同，
- * 文件库落盘自动 ·N 去重）。ST 目录接入路径有 sourcePath 去重，不会重复提取。
- * 内嵌数据格式异常不阻塞导卡，只是不建对应资产。
  */
 import type { ArchiveCharacter, AssetRef } from '@/types/archive';
 import type { WorldBookItem } from '@/types/worldbook';
@@ -75,21 +68,21 @@ export async function importEmbeddedAssets(
         || (item.embedded?.characterId === character.id && item.embedded.contentHash === contentHash)
       ));
       if (existing) {
-        refs.push({ kind: 'worldbook', assetId: existing.id });
+        refs.push({ kind: 'worldbook', assetId: existing.id, relations: ['embedded'] });
         options.onDuplicate?.('worldbook', existing.id);
       } else {
-      const bookName = (n.characterBook as { name?: unknown } | null)?.name;
-      const now = Date.now();
-      const item: WorldBookItem = {
-        id: generateWorldBookId(),
-        title: typeof bookName === 'string' && bookName.trim() ? bookName.trim() : `${character.name}·内置世界书`,
-        worldbook: wb,
-        embedded: { characterId: character.id, contentHash, importedAt: now },
-        createdAt: now,
-        updatedAt: now,
-      };
-      await worldbooks.put(item);
-      refs.push({ kind: 'worldbook', assetId: item.id });
+        const bookName = (n.characterBook as { name?: unknown } | null)?.name;
+        const now = Date.now();
+        const item: WorldBookItem = {
+          id: generateWorldBookId(),
+          title: typeof bookName === 'string' && bookName.trim() ? bookName.trim() : `${character.name}·内置世界书`,
+          worldbook: wb,
+          embedded: { characterId: character.id, contentHash, importedAt: now },
+          createdAt: now,
+          updatedAt: now,
+        };
+        await worldbooks.put(item);
+        refs.push({ kind: 'worldbook', assetId: item.id, relations: ['embedded'] });
       }
     }
   } catch { /* 内嵌世界书坏了不阻塞导卡 */ }

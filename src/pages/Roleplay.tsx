@@ -145,9 +145,9 @@ export default function Roleplay({
   }, [reportSaveError]);
 
   useEffect(() => {
-    if (!detached) return undefined;
+    // 无论独立窗口还是页内/后台驻留均注册关闭冲刷处理器，供切换文件库或退出前安全落盘
     return registerDetachedCloseFlushHandler(saveBeforeExit);
-  }, [detached, saveBeforeExit]);
+  }, [saveBeforeExit]);
 
   // Sync global active API profile / model switches to live Tavern session
   const activeProfileRef = useRef(activeProfile);

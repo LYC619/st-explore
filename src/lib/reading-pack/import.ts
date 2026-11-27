@@ -13,7 +13,7 @@
  *    覆盖它们等于把读者的书签撕了，所以无论谁新都保留本地值。
  */
 import { Unzip, UnzipInflate, strFromU8 } from 'fflate';
-import type { ArchiveCharacter, ArchiveStory, PortraitRow, StoryBranch } from '@/types/archive';
+import type { ArchiveCharacter, ArchiveStory, PortraitItem, PortraitRow, StoryBranch } from '@/types/archive';
 import type { SummaryItem } from '@/types/summary';
 import {
   MAX_READING_PACK_BYTES, PACK_CHARACTER_DIR, PACK_MANIFEST_PATH, PACK_MEDIA_DIR,
@@ -366,28 +366,48 @@ function restoreCharacterMedia(
   pack: ParsedReadingPack,
   cardMediaPath: string | undefined,
   portraitRows: PackPortraitRow[] | undefined,
+  local?: ArchiveCharacter,
 ): Pick<ArchiveCharacter, 'pngBase64' | 'portraitRows'> {
   const cardBytes = cardMediaPath?.startsWith(`${PACK_MEDIA_DIR}/`) ? pack.media.get(cardMediaPath) : undefined;
+  const localPortraitItems = new Map<string, PortraitItem>();
+  for (const row of local?.portraitRows ?? []) {
+    for (const item of row.items) {
+      localPortraitItems.set(item.id, item);
+    }
+  }
   const restoredRows: PortraitRow[] | undefined = portraitRows?.map((row) => ({
     id: row.id,
     title: row.title,
     items: row.items.map((item) => {
       const bytes = item.mediaPath?.startsWith(`${PACK_MEDIA_DIR}/`) ? pack.media.get(item.mediaPath) : undefined;
+      const localItem = localPortraitItems.get(item.id);
+      if (bytes) {
+        return {
+          id: item.id,
+          source: item.source,
+          name: item.name,
+          dataBase64: bytesToBase64(bytes),
+          mime: item.mime,
+          addedAt: item.addedAt,
+        };
+      }
+      // 图片缺失（桌面端受管立绘仅存文件名，或包被裁过）时优先保留接收端本机已有的立绘文件关联与字节
       return {
         id: item.id,
         source: item.source,
         name: item.name,
-        // 图片缺失（客户端立绘只存了文件名，或包被裁过）时条目照样留下，
-        // 界面上会显示成缺图——比静默丢掉整行好。
-        dataBase64: bytes ? bytesToBase64(bytes) : undefined,
-        mime: item.mime,
+        ...(localItem?.fileName ? { fileName: localItem.fileName } : {}),
+        ...(localItem?.importSource ? { importSource: localItem.importSource } : {}),
+        ...(localItem?.contentSha256 ? { contentSha256: localItem.contentSha256 } : {}),
+        dataBase64: localItem?.dataBase64,
+        mime: item.mime ?? localItem?.mime,
         addedAt: item.addedAt,
       };
     }),
   }));
 
   return {
-    pngBase64: cardBytes ? bytesToBase64(cardBytes) : undefined,
+    pngBase64: cardBytes ? bytesToBase64(cardBytes) : local?.pngBase64,
     portraitRows: restoredRows,
   };
 }
@@ -403,14 +423,15 @@ export function restoreCharacter(
   } = packChar as PackCharacter & Partial<CharacterLocalFields> & { pngBase64?: string };
   return {
     ...content,
-    ...restoreCharacterMedia(pack, cardMediaPath, portraitRows),
+    ...restoreCharacterMedia(pack, cardMediaPath, portraitRows, local),
     ...(local === undefined ? {} : pickCharacterLocalFields(local)),
   };
 }
 
+/** 全站 lastFloor 为 0-based 楼层下标（0 .. messageCount - 1） */
 function clampBranchFloor(floor: number | undefined, messageCount: number): number | undefined {
-  if (typeof floor !== 'number' || !Number.isFinite(floor) || messageCount === 0) return undefined;
-  return Math.max(1, Math.min(Math.trunc(floor), messageCount));
+  if (typeof floor !== 'number' || !Number.isFinite(floor) || messageCount <= 0) return undefined;
+  return Math.max(0, Math.min(Math.trunc(floor), messageCount - 1));
 }
 
 export function mergeStoryProgress(incoming: ArchiveStory, local?: ArchiveStory): ArchiveStory {

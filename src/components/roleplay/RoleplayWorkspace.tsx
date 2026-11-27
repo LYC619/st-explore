@@ -63,7 +63,7 @@ export function RoleplayWorkspace() {
   const release = useCallback(() => {
     if (
       savedRef.current?.id !== saved?.id
-      || savedRef.current?.branchId !== saved?.branchId
+      || (savedRef.current?.branchId ?? null) !== (saved?.branchId ?? null)
       || savedRef.current?.epoch !== saved?.epoch
     ) {
       return;

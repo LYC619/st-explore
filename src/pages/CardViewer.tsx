@@ -1,12 +1,22 @@
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
 import type { RemoveOptions } from '@/lib/repo';
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useCallback, useContext, useRef } from 'react';
+import { UNSAFE_DataRouterContext, useBlocker, useNavigate, useSearchParams } from 'react-router-dom';
 import { IdCard, Upload, Save, History, FileJson, Image } from 'lucide-react';
 import { AppLayout } from '@/components/AppLayout';
 import { HelpCard } from '@/components/HelpCard';
 import { DeleteConfirmDialog } from '@/components/DeleteConfirmDialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -33,8 +43,8 @@ import { GuidedTour } from '@/components/GuidedTour';
 import { CARDVIEWER_TOUR_STEPS, isTourCompleted, setTourCompleted } from '@/lib/tour-steps';
 import { takePendingToolFile, peekPendingToolFile } from '@/lib/tool-handoff';
 import { executeDeleteAction } from '@/lib/destructive-action';
-
-const CARD_SESSION_KEY = 'card-active-session';
+import { getVaultEpoch } from '@/lib/vault/active';
+import { scopedKey } from '@/lib/vault/vault-scope';
 
 function sanitizeFilename(name: string): string {
   const cleaned = (name || '').replace(/[/\\:*?"<>|-]/g, '_').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 100);
@@ -62,6 +72,34 @@ function base64ToAb(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+function CardRouteBlocker({ isDirty }: { isDirty: boolean }) {
+  useI18n();
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname === nextLocation.pathname) return false;
+    return isDirty;
+  });
+  if (blocker.state !== 'blocked') return null;
+  return (
+    <AlertDialog open onOpenChange={(open) => { if (!open) blocker.reset(); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{tr("放弃未保存的角色卡修改？")}</AlertDialogTitle>
+          <AlertDialogDescription>{tr("当前角色卡有未保存或未导出的改动，离开后将丢失这些修改。")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel autoFocus onClick={() => blocker.reset()}>{tr("继续编辑")}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => blocker.proceed()}>{tr("放弃修改并离开")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function SafeCardRouteBlocker({ isDirty }: { isDirty: boolean }) {
+  const router = useContext(UNSAFE_DataRouterContext);
+  return router ? <CardRouteBlocker isDirty={isDirty} /> : null;
+}
+
 export default function CardViewer() {
   useI18n();
   const { toast } = useToast();
@@ -72,21 +110,40 @@ export default function CardViewer() {
   const [edits, setEdits] = useState<CardEdits | null>(null);
   const [fileName, setFileName] = useState('character');
   const [currentItemId, setCurrentItemId] = useState<string | null>(null);
+  const [savedBaseline, setSavedBaseline] = useState<string | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<(() => void) | null>(null);
   const [savedItems, setSavedItems] = useState<CardItem[]>([]);
   const [savedLoadError, setSavedLoadError] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CardItem | null>(null);
   const [showTour, setShowTour] = useState(false);
-  // 立绘显示用 URL：PNG 卡=原图 data URL；JSON 卡=avatar(若为 http/data URL)；否则 null（不显示）
   const [portraitUrl, setPortraitUrl] = useState<string | null>(null);
-  // PNG 导入时的原图字节（用于导出 PNG 回写）；JSON 导入为 null
   const pngBytesRef = useRef<ArrayBuffer | null>(null);
 
+  const isDirty = Boolean(
+    card && edits && savedBaseline !== null && JSON.stringify({ title: fileName, edits }) !== savedBaseline,
+  );
+  const isDirtyRef = useRef(false);
+  isDirtyRef.current = isDirty;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
+
   const refreshSaved = useCallback(async () => {
+    const epoch = getVaultEpoch();
     try {
-      setSavedItems(await getAllCards());
+      const items = await getAllCards();
+      if (epoch !== getVaultEpoch()) return;
+      setSavedItems(items);
       setSavedLoadError(false);
     } catch {
-      setSavedLoadError(true);
+      if (epoch === getVaultEpoch()) setSavedLoadError(true);
     }
   }, []);
 
@@ -100,11 +157,12 @@ export default function CardViewer() {
 
   const setCardState = useCallback((raw: STCharacterCard, name: string, png: ArrayBuffer | null) => {
     const normalized = normalizeCharacterCard(raw);
+    const nextEdits = editsFromNormalized(normalized);
     setCard(normalized);
-    setEdits(editsFromNormalized(normalized));
+    setEdits(nextEdits);
     setFileName(name);
+    setSavedBaseline(JSON.stringify({ title: name, edits: nextEdits }));
     pngBytesRef.current = png;
-    // 立绘：PNG 卡用原图；JSON 卡仅当 avatar 是可直接显示的 http/data URL 时用
     if (png) {
       setPortraitUrl(`data:image/png;base64,${abToBase64(png)}`);
     } else {
@@ -113,7 +171,7 @@ export default function CardViewer() {
     }
   }, []);
 
-  const loadCardItem = useCallback((item: CardItem) => {
+  const applyCardItem = useCallback((item: CardItem) => {
     try {
       setCardState(item.card, item.title, item.pngBase64 ? base64ToAb(item.pngBase64) : null);
       setCurrentItemId(item.id);
@@ -126,17 +184,26 @@ export default function CardViewer() {
     }
   }, [setCardState, toast]);
 
+  const loadCardItem = useCallback((item: CardItem) => {
+    if (isDirtyRef.current) {
+      setPendingSwitch(() => () => applyCardItem(item));
+      return;
+    }
+    applyCardItem(item);
+  }, [applyCardItem]);
+
   // URL 深链优先；无深链且没有待处理文件时，才恢复上次打开的角色卡。
   useEffect(() => {
     void refreshSaved();
     let cancelled = false;
+    const epoch = getVaultEpoch();
     let restoreId: string | null = null;
 
     if (assetId) {
       restoreId = assetId;
     } else {
       try {
-        const raw = sessionStorage.getItem(CARD_SESSION_KEY);
+        const raw = sessionStorage.getItem(scopedKey('card-active-session'));
         restoreId = raw ? (JSON.parse(raw).itemId as string) : null;
       } catch { /* ignore */ }
       if (peekPendingToolFile('card')) restoreId = null;
@@ -144,9 +211,9 @@ export default function CardViewer() {
 
     if (restoreId) {
       getCard(restoreId).then((item) => {
-        if (cancelled) return;
+        if (cancelled || epoch !== getVaultEpoch()) return;
         if (item) {
-          loadCardItem(item);
+          applyCardItem(item);
         } else if (assetId) {
           toast({
             title: tr("没找到这张已存角色卡"),
@@ -155,7 +222,7 @@ export default function CardViewer() {
           });
         }
       }).catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && epoch === getVaultEpoch()) {
           toast({
             title: assetId ? tr("读取角色卡失败") : tr("恢复上次打开的角色卡失败"),
             description: err instanceof Error ? err.message : tr("请检查文件库连接，或从「已存角色卡」重新选择"),
@@ -166,17 +233,19 @@ export default function CardViewer() {
     }
 
     return () => { cancelled = true; };
-  }, [assetId, loadCardItem, refreshSaved, toast]);
+  }, [assetId, applyCardItem, refreshSaved, toast]);
 
   useEffect(() => {
     try {
-      if (currentItemId) sessionStorage.setItem(CARD_SESSION_KEY, JSON.stringify({ itemId: currentItemId }));
-      else sessionStorage.removeItem(CARD_SESSION_KEY);
+      const key = scopedKey('card-active-session');
+      if (currentItemId) sessionStorage.setItem(key, JSON.stringify({ itemId: currentItemId }));
+      else sessionStorage.removeItem(key);
     } catch { /* ignore */ }
   }, [currentItemId]);
 
-  const loadFile = useCallback(async (file: File) => {
+  const applyLoadFile = useCallback(async (file: File) => {
     const lower = file.name.toLowerCase();
+    const epoch = getVaultEpoch();
     try {
       let raw: STCharacterCard;
       let png: ArrayBuffer | null = null;
@@ -192,13 +261,15 @@ export default function CardViewer() {
         toast({ title: tr("请选择 .png 或 .json 角色卡文件"), variant: 'destructive' });
         return;
       }
+      if (epoch !== getVaultEpoch()) return;
       const name = file.name.replace(/\.(png|json)$/i, '');
       setCardState(raw, name, png);
-      // 自动留存为导入历史
       (async () => {
+        if (epoch !== getVaultEpoch()) return;
         const id = generateCardId();
         const now = Date.now();
         await saveCard({ id, title: name, card: raw, pngBase64: png ? abToBase64(png) : undefined, createdAt: now, updatedAt: now, autoSaved: false });
+        if (epoch !== getVaultEpoch()) return;
         setCurrentItemId(id);
         await refreshSaved();
       })().catch(() => { /* 自动历史失败不阻塞 */ });
@@ -211,23 +282,30 @@ export default function CardViewer() {
     }
   }, [refreshSaved, setCardState, toast]);
 
-  // 处理区入口交接来的文件：走与导入按钮相同的解析入库流程（只消费一次）
+  const loadFile = useCallback((file: File) => {
+    if (isDirtyRef.current) {
+      setPendingSwitch(() => () => { void applyLoadFile(file); });
+      return;
+    }
+    void applyLoadFile(file);
+  }, [applyLoadFile]);
+
   const handoffConsumedRef = useRef(false);
   useEffect(() => {
     if (assetId) return;
     if (handoffConsumedRef.current) return;
     handoffConsumedRef.current = true;
     const file = takePendingToolFile('card');
-    if (file) loadFile(file);
-  }, [assetId, loadFile]);
+    if (file) void applyLoadFile(file);
+  }, [assetId, applyLoadFile]);
 
   const onEditChange = useCallback(<K extends keyof CardEdits>(key: K, value: CardEdits[K]) => {
     setEdits((prev) => (prev ? { ...prev, [key]: value } : prev));
   }, []);
 
-  // 暂存卡内嵌世界书到「世界书」页（落 IndexedDB，autoSaved；toast 可立即前往）
   const handleStashWorldBook = useCallback(async () => {
     if (!card?.characterBook) return;
+    const epoch = getVaultEpoch();
     const wb = characterBookToWorldBook(card.characterBook);
     if (!wb || Object.keys(wb.entries).length === 0) {
       toast({ title: tr("该卡没有可暂存的内嵌世界书"), variant: 'destructive' });
@@ -236,7 +314,9 @@ export default function CardViewer() {
     try {
       const now = Date.now();
       const title = tr("{{v0}}的世界书", { v0: edits?.name || fileName || tr("角色") });
+      if (epoch !== getVaultEpoch()) return;
       await saveWorldBook({ id: generateWorldBookId(), title, worldbook: wb, createdAt: now, updatedAt: now, autoSaved: true });
+      if (epoch !== getVaultEpoch()) return;
       toast({
         title: tr("已暂存到世界书"),
         description: tr("{{v0}} 条 · 可在「世界书」页加载编辑", { v0: Object.keys(wb.entries).length }),
@@ -251,7 +331,6 @@ export default function CardViewer() {
     }
   }, [card, edits, fileName, toast, navigate]);
 
-  // 暂存卡内嵌正则为「正则预设」（存 localStorage；聊天处理页『正则→预设管理』可加载）
   const handleStashRegex = useCallback(() => {
     const scripts = card?.extensions?.regex_scripts;
     if (!Array.isArray(scripts) || scripts.length === 0) return;
@@ -272,7 +351,6 @@ export default function CardViewer() {
     });
   }, [card, edits, fileName, toast]);
 
-  // 当前编辑后的完整卡对象
   const buildEditedCard = useCallback((): STCharacterCard | null => {
     if (!card || !edits) return null;
     return applyEditsToCard(card.raw, edits);
@@ -300,11 +378,14 @@ export default function CardViewer() {
 
   const handleSave = useCallback(async () => {
     const edited = buildEditedCard();
-    if (!edited) return;
+    if (!edited || !edits) return;
+    const epoch = getVaultEpoch();
     const id = currentItemId || generateCardId();
     const now = Date.now();
     const png = pngBytesRef.current;
+    const snapshotBaseline = JSON.stringify({ title: fileName, edits });
     try {
+      if (epoch !== getVaultEpoch()) throw new Error(tr("文件库已切换，角色卡保存已停止"));
       await saveCard({
         id, title: fileName, card: edited,
         pngBase64: png ? abToBase64(png) : undefined,
@@ -312,7 +393,9 @@ export default function CardViewer() {
         updatedAt: now,
         autoSaved: false,
       });
+      if (epoch !== getVaultEpoch()) return;
       setCurrentItemId(id);
+      setSavedBaseline(snapshotBaseline);
       await refreshSaved();
       toast({ title: tr("已保存"), description: tr("可在「已存角色卡」中查看；永久留存、纳入完整备份") });
     } catch (error) {
@@ -322,13 +405,16 @@ export default function CardViewer() {
         variant: 'destructive',
       });
     }
-  }, [buildEditedCard, currentItemId, fileName, savedItems, refreshSaved, toast]);
+  }, [buildEditedCard, currentItemId, edits, fileName, savedItems, refreshSaved, toast]);
 
   const handleDeleteItem = useCallback(async (options: RemoveOptions) => {
     if (!deleteTarget) return;
+    const epoch = getVaultEpoch();
     const target = deleteTarget;
     const deleted = await executeDeleteAction(async () => {
+      if (epoch !== getVaultEpoch()) throw new Error(tr("文件库已切换，删除已停止"));
       await deleteCard(target.id, options);
+      if (epoch !== getVaultEpoch()) return;
       if (target.id === currentItemId) setCurrentItemId(null);
       await refreshSaved();
     }, {
@@ -380,6 +466,23 @@ export default function CardViewer() {
 
   return (
     <AppLayout actions={actions}>
+      <SafeCardRouteBlocker isDirty={isDirty} />
+      <AlertDialog open={pendingSwitch !== null} onOpenChange={(open) => { if (!open) setPendingSwitch(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tr("确认切换角色卡？")}</AlertDialogTitle>
+            <AlertDialogDescription>{tr("当前角色卡有未保存的修改，切换后将丢失这些修改。")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel autoFocus>{tr("继续编辑")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              const action = pendingSwitch;
+              setPendingSwitch(null);
+              action?.();
+            }}>{tr("放弃修改并切换")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="container mx-auto px-4 py-6">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-10 h-10 rounded-lg gold-gradient flex items-center justify-center shadow-card">
@@ -407,7 +510,7 @@ export default function CardViewer() {
         description={tr("条目将从列表移除。只会删除角色卡工具中的已存副本，不会删除角色库档案。")}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         fileTarget={deleteTarget ? { store: 'cards', id: deleteTarget.id } : undefined}
-            onConfirm={handleDeleteItem}
+        onConfirm={handleDeleteItem}
       />
       {showTour && (
         <GuidedTour

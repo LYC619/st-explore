@@ -20,6 +20,11 @@ export function buildScopedTreeRequest(input: Omit<SummaryEngineInput, 'template
   const refText = references.map(record => `【参考${record.kind === 'diary' ? `日记 · 人物视角：${record.diaryOwner || record.genParams?.diaryOwner || '未指定'}` : '总结'} · ${record.title}】\n${record.content}`).join('\n\n');
   const built = buildSummaryMessages({ ...input, session, priorSummaries: [],
     template: `${skeleton[1].content}\n\n【参考成果（仅作参考，以正文核对事实）】\n${refText || '无'}\n\n严格按系统要求输出 JSON ops，不要输出正文或解释。` });
-  const messages = [skeleton[0], ...built.messages];
+  // 剥离 RP 预设可能附带的末尾正文预填（assistant_prefill），避免破坏 JSON ops 结构化输出
+  const bodyMessages = [...built.messages];
+  while (bodyMessages.length > 0 && bodyMessages[bodyMessages.length - 1].role === 'assistant') {
+    bodyMessages.pop();
+  }
+  const messages = [skeleton[0], ...bodyMessages];
   return { ...built, messages, tokenEstimate: messages.reduce((sum, message) => sum + estimateTokens(message.content) + 4, 2) };
 }

@@ -11,6 +11,7 @@
  */
 import type { AssetKind, ArchiveCharacter } from '@/types/archive';
 import { planCowSave, buildDerivedMeta, type CowAssetLike, type CowPlan } from '@/lib/asset-cow';
+import { getAllCharacters } from '@/lib/archive-db';
 import { updateCharacterAssetReference } from '@/lib/character-asset-ref';
 import { KeyedSerialQueue } from '@/lib/keyed-serial-queue';
 import { getVaultEpoch } from '@/lib/vault/active';
@@ -77,8 +78,18 @@ async function persistAssetWithCow<T extends CowAssetLike>(params: CowSaveParams
     throw new Error('这条资产已经不在库里了（可能已被删除），保存已中止');
   }
 
+  let embeddedExclusive = false;
+  if (characterId && base.embedded?.characterId === characterId) {
+    const allCharacters = await getAllCharacters();
+    params.assertCurrent?.();
+    const sharedWithOthers = allCharacters.some(
+      (c) => c.id !== characterId && (c.assets ?? []).some((ref) => ref.kind === kind && ref.assetId === base.id),
+    );
+    embeddedExclusive = !sharedWithOthers;
+  }
+
   const now = params.now ?? Date.now();
-  const plan = planCowSave(base, characterId, characterName, all);
+  const plan = planCowSave(base, characterId, characterName, all, { embeddedExclusive });
   const destination = plan.action === 'redirect' ? all.find(asset => asset.id === plan.targetId)! : base;
   const content = params.prepareContent ? await params.prepareContent(destination) : params.content;
   params.assertCurrent?.();
@@ -95,6 +106,7 @@ async function persistAssetWithCow<T extends CowAssetLike>(params: CowSaveParams
       ...content,
       title,
       ...(base.derived ? { derived: { ...base.derived, updatedAt: now } } : {}),
+      ...(base.embedded ? { embedded: base.embedded } : {}),
       updatedAt: now,
     } as T;
   } else if (plan.action === 'redirect') {
@@ -123,18 +135,41 @@ async function persistAssetWithCow<T extends CowAssetLike>(params: CowSaveParams
     if (kind === 'preset') {
       const original = base as unknown as PresetItem;
       const copy = item as unknown as PresetItem;
+      const contentCatalog = (content as Partial<PresetItem>).catalog;
       copy.packageFiles = structuredClone(original.packageFiles);
       if (original.catalog) {
-        const cleanTags = getPresetTags(original.catalog).filter(tag => !isVersionScopedPresetTag(tag));
+        const origTags = getPresetTags(original.catalog);
+        const editedTags = contentCatalog ? getPresetTags(contentCatalog) : undefined;
+        const tagsChanged = editedTags !== undefined && JSON.stringify(editedTags) !== JSON.stringify(origTags);
+        const cleanTags = tagsChanged
+          ? editedTags
+          : origTags.filter(tag => !isVersionScopedPresetTag(tag));
         copy.catalog = {
           ...original.catalog,
-          series: original.catalog.series || original.title,
+          ...(contentCatalog ?? {}),
+          series: (contentCatalog?.series && contentCatalog.series !== original.catalog.series)
+            ? contentCatalog.series
+            : (original.catalog.series || original.title),
           originId: original.id,
-          variant: [original.catalog.variant, 'DIY'].filter(Boolean).join(' · '),
+          variant: (contentCatalog?.variant && contentCatalog.variant !== original.catalog.variant)
+            ? contentCatalog.variant
+            : [original.catalog.variant, 'DIY'].filter(Boolean).join(' · '),
           tags: cleanTags,
-          favorite: false,
-          status: 'testing',
-          notes: '',
+          favorite: (contentCatalog && contentCatalog.favorite !== original.catalog.favorite)
+            ? contentCatalog.favorite
+            : false,
+          status: (contentCatalog && contentCatalog.status !== original.catalog.status)
+            ? contentCatalog.status
+            : 'testing',
+          notes: (contentCatalog && contentCatalog.notes !== original.catalog.notes)
+            ? contentCatalog.notes
+            : '',
+          updatedAt: now,
+        };
+      } else if (contentCatalog) {
+        copy.catalog = {
+          ...contentCatalog,
+          originId: original.id,
           updatedAt: now,
         };
       }

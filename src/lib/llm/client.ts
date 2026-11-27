@@ -57,6 +57,7 @@ export function createLLMClient({ transport = providerFetch, random = Math.rando
         const stop = () => controller.abort();
         options.signal?.addEventListener('abort', stop, { once: true });
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let totalTimer: ReturnType<typeof setTimeout> | undefined;
         let timedOut = false, text = '', status: number | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined, malformedLines = 0;
         const arm = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; controller.abort(); }, ms); };
         const failure = (category: ConstructorParameters<typeof LLMError>[0], extra: {
@@ -65,6 +66,10 @@ export function createLLMClient({ transport = providerFetch, random = Math.rando
         const stream = !!options.onChunk;
         const probe = options.purpose === 'probe';
         arm(probe ? 30000 : duration(stream ? options.firstByteMs : options.totalMs, stream ? (defaults.firstByteMs ?? DEFAULTS.firstByteMs) : (defaults.totalMs ?? DEFAULTS.totalMs)));
+        if (stream && !probe) {
+            const totalBudget = duration(options.totalMs, defaults.totalMs ?? DEFAULTS.totalMs);
+            totalTimer = setTimeout(() => { timedOut = true; controller.abort(); }, totalBudget);
+        }
         try {
             if (options.signal?.aborted)
                 throw ABORTED;
@@ -100,21 +105,8 @@ export function createLLMClient({ transport = providerFetch, random = Math.rando
             reader = response.body.getReader();
             const decoder = new TextDecoder();
             let buffer = '', currentEvent: string | undefined, doneMarker = false, finished = false, truncated = false, parsedLines = 0, receivedBytes = false;
-            const consume = (raw: string) => {
-                if (controller.signal.aborted)
-                    throw ABORTED;
-                const line = raw.trimEnd();
-                if (!line) {
-                    currentEvent = undefined;
-                    return;
-                }
-                if (line.startsWith('event:')) {
-                    currentEvent = line.slice(6).trim() || undefined;
-                    return;
-                }
-                if (!line.startsWith('data:'))
-                    return;
-                const payload = line.slice(5).trim();
+            let pendingData: string[] = [];
+            const dispatchPayload = (payload: string) => {
                 if (!payload)
                     return;
                 const chunk = adapter.parseStreamEvent({ event: currentEvent, data: payload });
@@ -142,12 +134,52 @@ export function createLLMClient({ transport = providerFetch, random = Math.rando
                     options.onChunk?.(chunk.delta);
                 }
             };
+            const flushPendingData = () => {
+                if (!pendingData.length)
+                    return;
+                const joined = pendingData.join('\n').trim();
+                pendingData = [];
+                dispatchPayload(joined);
+            };
+            const consume = (raw: string) => {
+                if (controller.signal.aborted)
+                    throw ABORTED;
+                const line = raw.trimEnd();
+                if (!line) {
+                    flushPendingData();
+                    currentEvent = undefined;
+                    return;
+                }
+                if (line.startsWith('event:')) {
+                    flushPendingData();
+                    currentEvent = line.slice(6).trim() || undefined;
+                    return;
+                }
+                if (!line.startsWith('data:'))
+                    return;
+                const part = line.slice(5).trim();
+                if (!part && !pendingData.length)
+                    return;
+                const candidate = pendingData.length ? [...pendingData, part].join('\n') : part;
+                let complete = candidate === '[DONE]';
+                if (!complete) {
+                    try { JSON.parse(candidate); complete = true; } catch { complete = false; }
+                }
+                if (complete) {
+                    pendingData = [];
+                    dispatchPayload(candidate);
+                } else {
+                    pendingData.push(part);
+                }
+            };
             while (!doneMarker) {
                 const result = await abortable(reader.read(), controller.signal);
                 if (result.done) {
                     buffer += decoder.decode();
                     if (buffer.trim())
                         consume(buffer);
+                    if (!doneMarker)
+                        flushPendingData();
                     break;
                 }
                 if (result.value.length) {
@@ -181,6 +213,7 @@ export function createLLMClient({ transport = providerFetch, random = Math.rando
             if (malformedLines)
                 reportDiagnostic({ event: 'model', operation: 'parse', category: 'parse', count: malformedLines, attempt: number, status, host: new URL(url).hostname, model });
             clearTimeout(timer);
+            clearTimeout(totalTimer);
             options.signal?.removeEventListener('abort', stop);
             controller.abort();
             if (reader) {

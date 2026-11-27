@@ -29,10 +29,12 @@ import {
   pickDirectory,
   setAppConfig,
 } from '@/lib/vault/tauri-fs';
+import { prepareRoleplayForVaultSwitch } from '@/lib/roleplay/detached-window';
 import { detectRuntime, RUNTIME_LABEL } from '@/lib/runtime';
 import { scanSTUserDir, type STScanResult } from '@/lib/vault/st-import';
 import { STAIConfigDialog } from '@/components/tools/STAIConfigDialog';
 import { STImportCard } from '@/components/tools/STImportCard';
+import { CloudSTSettingsSection } from './CloudSTSettingsSection';
 import {
   chooseVaultForNextBoot,
   selectRegisteredVaultForNextBoot,
@@ -187,6 +189,7 @@ export function DirectorySettingsPanel() {
     if (!client) return;
     setBusy('vault');
     try {
+      await prepareRoleplayForVaultSwitch();
       const picked = await chooseVaultForNextBoot();
       if (!picked) return;
       setVaultRootState(picked.path);
@@ -207,6 +210,7 @@ export function DirectorySettingsPanel() {
   const handleActivateRegisteredVault = async (id: string) => {
     setBusy('vault');
     try {
+      await prepareRoleplayForVaultSwitch();
       const next = await selectRegisteredVaultForNextBoot(id);
       if (!next) throw new Error(tr("所选库已不在注册表中，请刷新设置后重试"));
       window.location.reload();
@@ -349,6 +353,7 @@ export function DirectorySettingsPanel() {
         </AlertDialogContent>
       </AlertDialog>
 
+      <CloudSTSettingsSection onChanged={() => void refreshPaths()} />
       {client && <STAIConfigDialog open={stConfigOpen} onOpenChange={setStConfigOpen} />}
     </div>
   );

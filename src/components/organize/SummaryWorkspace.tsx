@@ -159,41 +159,49 @@ export function SummaryWorkspace({
     setRefreshKey((value) => value + 1);
   }, []);
 
+  const runAfterDraftCheck = useCallback((action: () => void) => {
+    if (workbenchRef.current?.hasUnsavedDraft()) {
+      setPendingDiscard(() => action);
+      return;
+    }
+    action();
+  }, []);
+
   const openRecord = useCallback((item: SummaryItem) => {
-    setView('workshop');
-    onKindChange(item.kind);
-    setSelectedRecord(item);
-    setDetailMode(true);
-  }, [onKindChange]);
+    runAfterDraftCheck(() => {
+      if (item.kind !== kind) skipRouteBlockRef.current = true;
+      setView('workshop');
+      onKindChange(item.kind);
+      setSelectedRecord(item);
+      setDetailMode(true);
+    });
+  }, [kind, onKindChange, runAfterDraftCheck]);
 
   const regenerateRecord = useCallback((item: SummaryItem) => {
-    setView('workshop');
-    onKindChange(item.kind);
-    setSelectedRecord(item);
-    setDetailMode(true);
-    setPendingAction('regenerate');
-  }, [onKindChange]);
+    runAfterDraftCheck(() => {
+      if (item.kind !== kind) skipRouteBlockRef.current = true;
+      setView('workshop');
+      onKindChange(item.kind);
+      setSelectedRecord(item);
+      setDetailMode(true);
+      setPendingAction('regenerate');
+    });
+  }, [kind, onKindChange, runAfterDraftCheck]);
 
   const startManual = () => {
-    setView('workshop');
-    setSelectedRecord(null);
-    setDetailMode(true);
-    setDraftNonce((value) => value + 1);
-    setPendingAction('manual');
+    runAfterDraftCheck(() => {
+      setView('workshop');
+      setSelectedRecord(null);
+      setDetailMode(true);
+      setDraftNonce((value) => value + 1);
+      setPendingAction('manual');
+    });
   };
 
   const resetEditor = () => {
     setSelectedRecord(null);
     setDetailMode(false);
     setDraftNonce((value) => value + 1);
-  };
-
-  const runAfterDraftCheck = (action: () => void) => {
-    if (workbenchRef.current?.hasUnsavedDraft()) {
-      setPendingDiscard(() => action);
-      return;
-    }
-    action();
   };
 
   const changeKind = (next: SummarySurfaceKind) => {

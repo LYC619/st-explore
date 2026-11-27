@@ -2,7 +2,7 @@ import { sha256 } from 'js-sha256';
 import type { StoreName } from '@/lib/idb';
 import type { BaseRecord, RemoveOptions } from '@/lib/repo/idb-repo';
 import type { ArchiveCharacter, ArchiveStory } from '@/types/archive';
-import { SUMMARY_KIND_LABELS } from '@/types/summary';
+import { ALL_SUMMARY_FILE_PREFIXES } from '@/types/summary';
 import type { VaultBackend } from './vault-backend';
 import type { VaultEntry, VaultFs } from './fs';
 import { baseName, joinPath, parentDir } from './fs';
@@ -11,7 +11,7 @@ import { isSafeFileSegment, resolveAttachmentRelativePath } from './character-re
 import { parseFrontmatter } from './frontmatter';
 import { isRuntimePath, branchKey } from '@/lib/roleplay/paths';
 import { getActiveVault, getVaultEpoch } from './active';
-import { withVaultMutation } from './mutation-coordinator';
+import { mutationCoordinator, withVaultMutation } from './mutation-coordinator';
 import { validWorldMedia } from '@/play/media/asset';
 import { validCommit } from '@/play/storage/world-commit';
 
@@ -47,7 +47,8 @@ interface Manifest {
 const RETAINED = '.ste/retained';
 export const RECYCLE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const operationIdPattern = /^[a-f0-9-]{36}$/i;
-const activeOperations = new WeakMap<VaultFs, Set<string>>();
+const activeOpsOf = (fs: VaultFs) => mutationCoordinator(fs).activeFileOperations;
+const isWritebackBackupPath = (p: string) => /^\.ste\/写回备份\/[^/]+\/[^/]+\.jsonl$/.test(p);
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const pathKey = (path: string) => path.toLocaleLowerCase();
 /** Existing imports can end in dots/spaces. Validate the segment without renaming it:
@@ -106,7 +107,7 @@ function recordStore(path: string): StoreName | undefined {
   if (path === '库信息.json') return 'archiveMeta';
   if (/^(?:临时\/记录|临时\/(?!卡片\/)[^/]+|角色\/[^/]+\/故事\/[^/]+)\/[^/]+$/.test(path)) {
     if (baseName(path).startsWith('故事树·') && path.endsWith('.json')) return 'stories';
-    if (path.endsWith('.md') && Object.values(SUMMARY_KIND_LABELS).some(label => baseName(path).startsWith(label + '·'))) return 'summaries';
+    if (path.endsWith('.md') && ALL_SUMMARY_FILE_PREFIXES.some(label => baseName(path).startsWith(label + '·'))) return 'summaries';
   }
 }
 
@@ -155,7 +156,10 @@ function ownedPaths(item: DiskRecord, files: Map<string, VaultEntry>): Set<strin
       const stem = ensureUnique('分支·' + safeName(branch.name, '未命名分支'), stems);
       stems.push(stem); paths.add(`${dir}/${stem}.jsonl`);
     }
-    for (const path of files.keys()) if (path.startsWith(dir + '/') && runtimeOwned(path.slice(dir.length + 1), story)) paths.add(path);
+    for (const path of files.keys()) {
+      if (path.startsWith(dir + '/') && runtimeOwned(path.slice(dir.length + 1), story)) paths.add(path);
+      if (path.startsWith(`.ste/写回备份/${story.id}/`) && path.endsWith('.jsonl')) paths.add(path);
+    }
   } else if (item.store === 'cards') paths.add(item.path.replace(/\.json$/, '.png'));
   return new Set([...paths].filter(path => files.has(path)));
 }
@@ -378,6 +382,15 @@ async function targetRemovalPreview(vault: VaultBackend, store: StoreName, id: s
       await assertSafePath(fs, root, true);
       await walkRuntime(root);
     }
+    {
+      const wbRoot = `.ste/写回备份/${story.id}`;
+      await assertSafePath(fs, wbRoot, true);
+      for (const entry of await fs.list(wbRoot)) {
+        if (!entry.isDir && !entry.isSymlink && isSafeFileSegment(entry.name) && entry.name.endsWith('.jsonl')) {
+          files.set(joinPath(wbRoot, entry.name), entry);
+        }
+      }
+    }
   }
   for (const file of store === 'characters' ? files.keys() : ownedPaths(item, files)) {
     const entry = files.get(file)!;
@@ -420,7 +433,7 @@ async function readManifest(fs: VaultFs, operationId: string): Promise<Manifest>
     || value.recycleAfter !== undefined && (!value.deleteFiles || !Number.isSafeInteger(value.createdAt)
       || !Number.isSafeInteger(value.recycleAfter) || value.recycleAfter !== value.createdAt + RECYCLE_RETENTION_MS)
     || !Array.isArray(value.files) || new Set(value.files.map(file => pathKey(file.path))).size !== value.files.length
-    || value.files.some(file => !safePath(file.path) || file.path.startsWith('.ste/')
+    || value.files.some(file => !safePath(file.path) || (file.path.startsWith('.ste/') && !isWritebackBackupPath(file.path))
       || typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size < 0 || !/^(?:raw:)?[a-f0-9]{64}$/.test(file.version))) {
     throw new Error(`保留区恢复清单损坏：${path}`);
   }
@@ -458,7 +471,7 @@ export async function recoverFileMaintenance(fs: VaultFs): Promise<void> {
   await assertSafePath(fs, RETAINED, true);
   for (const entry of await fs.list(RETAINED)) {
     if (entry.isSymlink || !entry.isDir || !operationIdPattern.test(entry.name)) throw new Error('保留区存在无法确认的恢复内容，请先检查');
-    if (activeOperations.get(fs)?.has(entry.name)) continue;
+    if (activeOpsOf(fs).has(entry.name)) continue;
     if (!(await fs.stat(manifestPath(entry.name))).exists) {
       // Completed rollbacks leave empty directories, but never unpublished files.
       const scan = await inventory(fs);
@@ -535,8 +548,8 @@ export async function listRetainedOperations(vault: VaultBackend): Promise<Retai
 export async function restoreRetainedOperation(vault: VaultBackend, operationId: string): Promise<void> {
   const epoch = getVaultEpoch(), fs = vault.fs;
   return withVaultMutation(fs, async () => {
-    let active = activeOperations.get(fs);
-    if (!active) { active = new Set(); activeOperations.set(fs, active); }
+    const active = activeOpsOf(fs);
+    /* shared via mutationCoordinator */
     if (active.has(operationId)) throw new Error('此项仍在处理中，请稍后重试');
     active.add(operationId);
     try {
@@ -613,8 +626,8 @@ async function movePreparedFiles(fs: VaultFs, manifest: Manifest, versionsFresh 
   const epoch = getVaultEpoch();
   const check = () => { if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，文件操作已停止'); };
   const root = `${RETAINED}/${operationId}`;
-  let active = activeOperations.get(fs);
-  if (!active) { active = new Set(); activeOperations.set(fs, active); }
+  const active = activeOpsOf(fs);
+  /* shared via mutationCoordinator */
   active.add(operationId);
   let committed = false;
   try {
@@ -682,8 +695,11 @@ export async function scanVaultFiles(vault: VaultBackend): Promise<FileMaintenan
           : `库内回收站；${new Date(file.recycleAfter).toLocaleString('zh-CN')}后尝试移入系统回收站；原路径：${file.path}`;
       }
     }
-    else if (/^角色\/[^/]+\/立绘\/[^/]+\/\.ste-portrait-[a-f0-9-]{36}-\d+\.(?:png|jpe?g|webp|gif|tmp)$/i.test(path)
+    else if (/^角色\/[^/]+\/立绘\/[^/]+\/\.ste-portrait-[a-f0-9-]{36}-\d+\.(?:png|jpe?g|webp|gif|avif|tmp)$/i.test(path)
       && !disk.references.has(pathKey(path))) { category = 'unreferenced'; reason = 'STE 创建的立绘文件，当前档案与恢复记录均无引用'; }
+    else if (isWritebackBackupPath(path) && !disk.references.has(pathKey(path))) {
+      category = 'unreferenced'; reason = '已移除故事遗留的写回备份文件，当前库内无引用';
+    }
     if (category !== 'unknown') {
       try {
         version = await fileVersion(fs, path, retained.get(path)?.version);
@@ -707,7 +723,34 @@ export async function cleanupVaultFiles(scan: FileMaintenanceScan, selectedPaths
 }
 
 function queueCleanup(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number): Promise<FileCleanupResult> {
-  return withVaultMutation(scan.vault.fs, () => cleanupFiles(scan, selectedPaths, expiredBefore));
+  return withVaultMutation(scan.vault.fs, async () => {
+    const res = await cleanupFiles(scan, selectedPaths, expiredBefore);
+    const ops = new Set(
+      res.removed
+        .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
+        .filter((x): x is string => Boolean(x)),
+    );
+    await tidyEmptyRetainedOperations(scan.vault.fs, ops);
+    return res;
+  });
+}
+
+async function tidyEmptyRetainedOperations(fs: VaultFs, opIds: Set<string>): Promise<void> {
+  for (const opId of opIds) {
+    try {
+      const m = await readManifest(fs, opId);
+      let anyRemaining = false;
+      for (const f of m.files) {
+        if ((await fs.stat(stagedPath(m, f.path))).exists) { anyRemaining = true; break; }
+      }
+      if (!anyRemaining) {
+        if ((await fs.stat(`${RETAINED}/${opId}/committed.json`)).exists) await fs.removeFile(`${RETAINED}/${opId}/committed.json`);
+        if ((await fs.stat(manifestPath(opId))).exists) await fs.removeFile(manifestPath(opId));
+        await fs.removeEmptyDir(`${RETAINED}/${opId}/files`);
+        await fs.removeEmptyDir(`${RETAINED}/${opId}`);
+      }
+    } catch { /* best-effort metadata tidy after file recycle */ }
+  }
 }
 
 async function cleanupFiles(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number): Promise<FileCleanupResult> {
@@ -716,13 +759,15 @@ async function cleanupFiles(scan: FileMaintenanceScan, selectedPaths: string[], 
   check();
   if (!scan.complete) throw new Error('检查未完成，不能安全清理');
   const result: FileCleanupResult = { removed: [], skipped: [], failed: [], bytes: 0, usesTrash: !!fs.trashFile };
+  const fresh = await scanVaultFiles(vault);
+  check();
   for (const path of new Set(selectedPaths)) {
     check();
     const original = scan.entries.find(entry => entry.path === path);
     if (!original?.selectable) { result.skipped.push({ path, reason: '不属于可清理的检查结果' }); continue; }
     try {
       // Re-read references between files; a previous await may allow another operation to attach one.
-      const fresh = await scanVaultFiles(vault);
+      /* single scan hoisted outside loop under exclusive mutation lock */
       check();
       const current = fresh.entries.find(entry => entry.path === path);
       if (!fresh.complete || !current?.selectable || current.category !== original.category || current.version !== original.version) {
@@ -760,7 +805,7 @@ export async function recycleExpiredFiles(vault: VaultBackend, now = Date.now())
   for (const entry of await fs.list(RETAINED)) {
     check();
     if (!entry.isDir || entry.isSymlink || !operationIdPattern.test(entry.name)) throw new Error('回收区存在无法确认的内容，请在文件检查中查看');
-    if (activeOperations.get(fs)?.has(entry.name) || !(await fs.stat(manifestPath(entry.name))).exists) continue;
+    if (activeOpsOf(fs).has(entry.name) || !(await fs.stat(manifestPath(entry.name))).exists) continue;
     const manifest = await readManifest(fs, entry.name);
     if (manifest.recycleAfter !== undefined && manifest.recycleAfter <= now && await isCommitted(fs, manifest)) {
       for (const file of manifest.files) if ((await fs.stat(stagedPath(manifest, file.path))).exists) { due = true; break; }
@@ -779,7 +824,7 @@ interface RecordMove {
   schema: 1; operationId: string; from: string; to: string; before: string; after: string;
 }
 const MOVE_ROOT = '.ste/moves';
-const activeRecordMoves = new WeakMap<VaultFs, Set<string>>();
+const activeMovesOf = (fs: VaultFs) => mutationCoordinator(fs).activeRecordMoves;
 async function finishRecordMove(fs: VaultFs, move: RecordMove, committed: boolean): Promise<void> {
   const root = `${MOVE_ROOT}/${move.operationId}`, backup = `${root}/before`, staged = `${root}/after`;
   if (committed) {
@@ -804,7 +849,7 @@ async function finishRecordMove(fs: VaultFs, move: RecordMove, committed: boolea
 async function recoverRecordMoves(fs: VaultFs): Promise<void> {
   await assertSafePath(fs, MOVE_ROOT, true);
   for (const entry of await fs.list(MOVE_ROOT)) {
-    if (activeRecordMoves.get(fs)?.has(entry.name)) continue;
+    if (activeMovesOf(fs).has(entry.name)) continue;
     if (!entry.isDir || entry.isSymlink || !operationIdPattern.test(entry.name)) throw new Error('移动恢复目录含未知内容');
     const root = `${MOVE_ROOT}/${entry.name}`, path = `${root}/manifest.json`;
     if (!(await fs.stat(path)).exists) continue;
@@ -830,8 +875,8 @@ export async function moveRecordFile(fs: VaultFs, from: string, to: string, cont
   await assertSafePath(fs, to, true);
   if ((await fs.stat(to)).exists) throw new Error('记录移动目标已存在');
   const operationId = crypto.randomUUID(), root = `${MOVE_ROOT}/${operationId}`;
-  let active = activeRecordMoves.get(fs);
-  if (!active) { active = new Set(); activeRecordMoves.set(fs, active); }
+  const active = activeMovesOf(fs);
+  /* shared via mutationCoordinator */
   active.add(operationId);
   const check = () => { if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，记录移动已停止'); };
   try {

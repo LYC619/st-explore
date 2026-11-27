@@ -138,7 +138,7 @@ describe('mergeReimport：短文件与元数据', () => {
     });
     expect(r.changed).toBe(true);
     expect(r.session.rawMetadata!.chat_metadata!.note).toBe(2);
-    expect(r.summary).toBe('楼层一致，已刷新元数据');
+    expect(r.summary).toBe('楼层没有新增，已同步对话设置信息');
   });
 
   it('导入无元数据行时保留现有元数据', () => {

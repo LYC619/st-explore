@@ -5,12 +5,13 @@
  */
 
 import type { ChatSession } from '@/types/chat';
+import { isOOCMessage } from '@/lib/chat-edit';
 import { parseRegex } from '@/lib/regex-processor';
 
 export interface MiniSummaryPair {
   /** AI 楼层在 session.messages 中的 0-based 下标 */
   floor: number;
-  /** 配对的用户消息（紧邻其前的最近 user 楼层，可能为空） */
+  /** 配对的用户消息（紧邻其前的最近非隐藏/非 OOC 用户楼层，可能为空） */
   userText: string;
   /** 提取出的小结文本 */
   summary: string;
@@ -37,7 +38,7 @@ function extractSummary(text: string, re: RegExp): string {
 }
 
 /**
- * 提取小总结配对列表。
+ * 提取小总结配对列表（跳过隐藏楼层与 OOC/系统楼层，保留原始楼层号）。
  * @param session 当前会话
  * @param regexStr 用户提供的正则（/pattern/flags 形式；建议带捕获组框住小结）
  * @returns 每条含小结的 AI 楼层与其前一条用户消息的配对
@@ -49,14 +50,16 @@ export function extractMiniSummaries(session: ChatSession, regexStr: string): Mi
   const msgs = session.messages;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
+    if (!m || m.role === 'system' || m.hidden || isOOCMessage(m)) continue;
     const isUser = m.role === 'user' || m.is_user === true;
     if (isUser) continue; // 只在 AI 楼层找小结
     const summary = extractSummary(m.content, re);
     if (!summary) continue;
-    // 找紧邻其前的最近 user 消息
+    // 找紧邻其前的最近有效 user 消息
     let userText = '';
     for (let j = i - 1; j >= 0; j--) {
       const pm = msgs[j];
+      if (!pm || pm.role === 'system' || pm.hidden || isOOCMessage(pm)) continue;
       if (pm.role === 'user' || pm.is_user === true) { userText = pm.content; break; }
     }
     pairs.push({ floor: i, userText, summary });

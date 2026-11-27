@@ -4,6 +4,7 @@
  * 引用→quotes 字段；立绘→portrait-store；关联文件→attachment-store（0830 条目 6，客户端专有）。
  * 返回逐文件计数 + 待写回角色档案的 patch（assets/quotes/portraitRows/attachments），页面统一 patchCharacter。
  */
+import { tr } from '@/lib/i18n';
 import type { ArchiveCharacter, QuoteAsset } from '@/types/archive';
 import type { ChatSession } from '@/types/chat';
 import { parseJsonl, parseJson } from '@/lib/adapters/st';
@@ -23,14 +24,14 @@ export type CharacterImportKind = 'story' | 'worldbook' | 'preset' | 'regex' | '
 
 /** 七类导入（顺序即弹窗显示顺序；前六类对照设计稿 IMPORT_KINDS，附件是 0830 条目 6 加的） */
 export const IMPORT_KINDS: { kind: CharacterImportKind; label: string; desc: string; accept: string }[] = [
-  { kind: 'story', label: '故事记录', desc: 'SillyTavern 的 .jsonl 聊天记录', accept: '.jsonl,.json' },
-  { kind: 'worldbook', label: '世界书', desc: 'lorebook / world info 的 .json', accept: '.json' },
-  { kind: 'preset', label: '预设', desc: '采样参数与提示词预设', accept: '.json' },
-  { kind: 'regex', label: '正则', desc: '显示层的替换规则', accept: '.json' },
-  { kind: 'quote', label: '引用', desc: '摘录、语料片段（.txt / .md，或直接粘贴）', accept: '.txt,.md' },
-  { kind: 'portrait', label: '立绘 / 卡面', desc: 'png / jpg / webp，可设为当前卡面', accept: 'image/png,image/jpeg,image/webp,image/gif' },
+  { kind: 'story', get label() { return tr("故事记录"); }, get desc() { return tr("SillyTavern 的 .jsonl 聊天记录"); }, accept: '.jsonl,.json' },
+  { kind: 'worldbook', get label() { return tr("世界书"); }, get desc() { return tr("lorebook / world info 的 .json"); }, accept: '.json' },
+  { kind: 'preset', get label() { return tr("预设"); }, get desc() { return tr("采样参数与提示词预设"); }, accept: '.json' },
+  { kind: 'regex', get label() { return tr("正则"); }, get desc() { return tr("显示层的替换规则"); }, accept: '.json' },
+  { kind: 'quote', get label() { return tr("引用"); }, get desc() { return tr("摘录、语料片段（.txt / .md，或直接粘贴）"); }, accept: '.txt,.md' },
+  { kind: 'portrait', get label() { return tr("立绘 / 卡面"); }, get desc() { return tr("png / jpg / webp，可设为当前卡面"); }, accept: 'image/png,image/jpeg,image/webp,image/gif' },
   // accept 不限类型：这一栏收的就是「其他六类装不下的东西」（客户端专有）
-  { kind: 'attachment', label: '关联文件', desc: '发布页存的 html、同人视频等任意文件（仅客户端）', accept: '' },
+  { kind: 'attachment', get label() { return tr("关联文件"); }, get desc() { return tr("发布页存的 html、同人视频等任意文件（仅客户端）"); }, accept: '' },
 ];
 
 export interface CharacterImportResult {

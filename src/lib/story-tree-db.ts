@@ -25,6 +25,25 @@ export async function saveStoryTree(item: StoryTree): Promise<void> {
   return snapshot.bookId ? withArchiveStoryLock(snapshot.bookId, write) : write();
 }
 
+/**
+ * 在故事树写入锁内仅同步所属故事名称（不覆盖并发编辑中的节点/标题/updatedAt）。
+ */
+export async function syncStoryTreeBookTitles(bookId: string, bookTitle: string): Promise<void> {
+  const store = getCurrentRepo<StoryTree>('stories'), epoch = getVaultEpoch();
+  const candidates = (await store.list()).filter((item) => item.bookId === bookId && item.bookTitle !== bookTitle);
+  if (!candidates.length) return;
+  await withArchiveStoryLock(bookId, async () => {
+    for (const candidate of candidates) {
+      await withStoryTreeLock(candidate.id, async () => {
+        if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，故事树改名同步已停止');
+        const current = await store.get(candidate.id);
+        if (!current || current.bookId !== bookId || current.bookTitle === bookTitle) return;
+        await store.put({ ...current, bookTitle });
+      });
+    }
+  });
+}
+
 export async function deleteStoryTree(id: string, options?: RemoveOptions): Promise<void> {
   const store = getCurrentRepo<StoryTree>('stories'), epoch = getVaultEpoch();
   const original = await store.get(id);

@@ -139,18 +139,42 @@ fn nonce() -> Result<u128, String> {
         .map_err(|error| format!("生成临时导入目录名失败: {error}"))
 }
 
+fn is_windows_reserved_stem(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or("").trim();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 fn safe_entry_path(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.len() > MAX_PATH_BYTES {
         return Err(format!("压缩包路径过长或为空: {name:?}"));
     }
-    if name.contains('\\') || name.starts_with('/') || name.contains(':') || name.contains('\0') {
+    if name.contains('\\') || name.starts_with('/') || name.contains(':') || name.chars().any(char::is_control) {
         return Err(format!("压缩包包含不安全路径: {name}"));
     }
     let path = Path::new(name);
     let mut depth = 0usize;
     for part in path.components() {
         match part {
-            Component::Normal(_) => depth += 1,
+            Component::Normal(raw_seg) => {
+                let seg = raw_seg
+                    .to_str()
+                    .ok_or_else(|| format!("压缩包包含无效编码路径: {name:?}"))?;
+                if seg.is_empty()
+                    || seg.ends_with(' ')
+                    || seg.ends_with('.')
+                    || is_windows_reserved_stem(seg)
+                {
+                    return Err(format!("压缩包包含不安全路径段: {name}"));
+                }
+                depth += 1;
+            }
             _ => return Err(format!("压缩包包含不安全路径: {name}")),
         }
     }
@@ -166,7 +190,10 @@ fn safe_entry_path(name: &str) -> Result<PathBuf, String> {
 fn is_sensitive_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("secrets.json"))
+        .is_some_and(|name| {
+            name.trim_end_matches([' ', '.'])
+                .eq_ignore_ascii_case("secrets.json")
+        })
 }
 
 fn is_supported_path(path: &Path) -> bool {
@@ -458,6 +485,10 @@ mod tests {
             "/outside.txt",
             "C:outside.txt",
             "dir\\file.txt",
+            "secrets.json.",
+            "secrets.json ",
+            "characters/CON.png",
+            "chats/NUL/main.jsonl",
         ] {
             assert!(
                 safe_entry_path(path).is_err(),

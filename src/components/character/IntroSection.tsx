@@ -9,7 +9,7 @@ import { isLLMConfigured, isLLMCancelled } from '@/lib/llm';
  * AI 简介手动触发（范围=卡+勾选的关联世界书）→ 新结果先作草稿与当前版比较 →
  * 确认后替换并保留历史版本；源（关联世界书）变化时只提示「可能已过期」，不自动覆盖。
  */
-import { useMemo, useState, useEffect, useRef  } from 'react';
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { Sparkles, History, Pencil, Loader2, Square, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -26,6 +26,7 @@ import { loadAPIConfig } from '@/components/ai-tools';
 import { callOpenAIMessages } from '@/lib/llm';
 import { buildIntroMessages, describeReadScope } from '@/lib/character-ai';
 import { getAllWorldBooks } from '@/lib/worldbook-db';
+import { getVaultEpoch } from '@/lib/vault/active';
 import type { WorldBookItem } from '@/types/worldbook';
 import type { ArchiveCharacter, IntroVersion } from '@/types/archive';
 import type { CharacterPatch } from '@/lib/character-write';
@@ -50,13 +51,31 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
 
   // 关联世界书（勾选范围候选 + 过期检测）
   const [linkedWbs, setLinkedWbs] = useState<WorldBookItem[]>([]);
-  useEffect(() => {
+  const [linkedWbError, setLinkedWbError] = useState<string | null>(null);
+
+  const reloadLinkedWbs = useCallback(async () => {
     const wbIds = (character.assets ?? []).filter((a) => a.kind === 'worldbook').map((a) => a.assetId);
-    if (wbIds.length === 0) { setLinkedWbs([]); return; }
-    getAllWorldBooks()
-      .then((all) => setLinkedWbs(all.filter((w) => wbIds.includes(w.id))))
-      .catch(() => setLinkedWbs([]));
+    if (wbIds.length === 0) {
+      setLinkedWbs([]);
+      setLinkedWbError(null);
+      return;
+    }
+    const epoch = getVaultEpoch();
+    setLinkedWbError(null);
+    try {
+      const all = await getAllWorldBooks();
+      if (epoch !== getVaultEpoch()) return;
+      setLinkedWbs(all.filter((w) => wbIds.includes(w.id)));
+    } catch (err) {
+      if (epoch === getVaultEpoch()) {
+        setLinkedWbError(err instanceof Error ? err.message : tr("读取关联世界书失败"));
+      }
+    }
   }, [character.assets]);
+
+  useEffect(() => {
+    void reloadLinkedWbs();
+  }, [reloadLinkedWbs]);
 
   const wbNames = useMemo(() => new Map(linkedWbs.map((w) => [w.id, w.title])), [linkedWbs]);
 
@@ -80,6 +99,10 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
   const [draftScope, setDraftScope] = useState<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const outputRef = useRef('');
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+  }, []);
 
   const openGenerate = () => {
     setDraft('');
@@ -166,17 +189,24 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
   const handleRestore = async (idx: number) => {
     const target = history[idx];
     if (!target || !current) return;
-    await onPatch({
-      intro: {
-        current: target,
-        history: [current, ...history.filter((_, i) => i !== idx)],
-      },
-    });
-    toast({ title: tr("已恢复该版本"), description: tr("此前的当前版已存入历史") });
+    try {
+      await onPatch({
+        intro: {
+          current: target,
+          history: [current, ...history.filter((_, i) => i !== idx)],
+        },
+      });
+      toast({ title: tr("已恢复该版本"), description: tr("此前的当前版已存入历史") });
+    } catch (err) {
+      toast({
+        title: tr("恢复历史简介未成功"),
+        description: err instanceof Error ? err.message : tr("请检查文件库目录是否可写后重试"),
+        variant: 'destructive',
+      });
+    }
   };
 
   const displayText = current?.content ?? norm.description;
-  // 未配 API 时入口置灰+tooltip（10.3a；handleGenerate 里的 toast 仍留作兜底）
   const hasConfiguredModel = isLLMConfigured(loadAPIConfig());
 
   return (
@@ -232,6 +262,12 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
           </DialogHeader>
 
           <CompletionWarning truncated={truncated} />
+          {linkedWbError && (
+            <div role="alert" className="flex items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+              <span>{tr("关联世界书读取未成功：{{v0}}", { v0: linkedWbError })}</span>
+              <button type="button" className="underline" onClick={() => void reloadLinkedWbs()}>{tr("重试")}</button>
+            </div>
+          )}
           {/* 读取范围 */}
           <div className="flex items-center gap-4 flex-wrap text-sm">
             <Label className="flex items-center gap-1.5 text-muted-foreground">
@@ -246,7 +282,7 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
                 />{tr("世界书「{{v0}}」", { v0: w.title })}
               </Label>
             ))}
-            {linkedWbs.length === 0 && (
+            {!linkedWbError && linkedWbs.length === 0 && (
               <span className="text-xs text-muted-foreground">{tr("（没有关联世界书；可先在下方「关联资产」区挂引用）")}</span>
             )}
             {!streaming ? (
@@ -331,7 +367,7 @@ export function IntroSection({ character, norm, onPatch }: IntroSectionProps) {
                       <span className="text-[11px] text-muted-foreground">{tr("读取：")}{describeReadScope(v.readScope, wbNames)}
                       </span>
                     )}
-                    <Button variant="outline" size="sm" className="ml-auto" onClick={() => { void handleRestore(i).catch(() => {}); }}>{tr("恢复此版")}</Button>
+                    <Button variant="outline" size="sm" className="ml-auto" onClick={() => { void handleRestore(i); }}>{tr("恢复此版")}</Button>
                   </div>
                   <div className="text-sm max-h-40 overflow-y-auto">
                     <MarkdownLite text={v.content} />

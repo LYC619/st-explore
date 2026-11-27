@@ -10,6 +10,8 @@ import type { ChatSession } from '@/types/chat';
 import type { StoryNode } from '@/types/story-tree';
 import { isStoryNodeType } from '@/types/story-tree';
 import type { ChatCompletionMessage } from '@/lib/llm';
+import { extractFirstJson } from '@/lib/character-ai';
+import { isOOCMessage } from '@/lib/chat-edit';
 import { addNode, updateNode, childrenOf, buildOutline, findById } from '@/lib/story-tree-model';
 
 export interface TreeOp {
@@ -49,19 +51,10 @@ export function buildTreeFillMessages(
   ];
 }
 
-/** 从 AI 输出解析 ops（去 markdown 围栏，容错） */
+/** 从 AI 输出解析 ops（去 markdown 围栏、平衡括号提取首个 JSON 对象，容错） */
 export function parseTreeOps(output: string): TreeOp[] {
-  let text = output.trim();
-  // 去 ```json ... ``` 围栏
-  text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
-  // 若前后有杂物，尝试截取第一个 { 到最后一个 }
-  const first = text.indexOf('{');
-  const last = text.lastIndexOf('}');
-  if (first > 0 || last < text.length - 1) {
-    if (first >= 0 && last > first) text = text.slice(first, last + 1);
-  }
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return []; }
+  const parsed = extractFirstJson(output);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
   const ops = (parsed as { ops?: unknown })?.ops;
   if (!Array.isArray(ops)) return [];
   return ops.filter((o): o is TreeOp =>
@@ -71,8 +64,8 @@ export function parseTreeOps(output: string): TreeOp[] {
 
 export function parseTreeOpsResult(output: string): { status: 'ok' | 'refused' | 'invalid-json' | 'empty'; ops: TreeOp[] } {
   if (/^(抱歉|对不起|我无法|我不能|sorry|i (cannot|can't|can’t))/i.test(output.trim())) return { status: 'refused', ops: [] };
-  const first = output.indexOf('{'), last = output.lastIndexOf('}');
-  try { JSON.parse(output.slice(first, last + 1)); } catch { return { status: 'invalid-json', ops: [] }; }
+  const parsed = extractFirstJson(output);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { status: 'invalid-json', ops: [] };
   const ops = parseTreeOps(output).filter(op => op.op === 'insert' ? typeof op.title === 'string' && !!op.title.trim()
     : (op.op === 'update' || op.op === 'archive') && typeof op.path === 'string' && !!op.path.trim());
   return { status: ops.length ? 'ok' : 'empty', ops };
@@ -140,14 +133,16 @@ export function appendToSection(content: string, label: string | undefined, addi
   return base ? `${base}\n\n${heading}\n${add}` : `${heading}\n${add}`;
 }
 
-/** 按 path 找节点 id（沿路径逐段匹配 title；找不到返回 undefined） */
-function findIdByPath(nodes: StoryNode[], path: string): string | undefined {
+/** 按 path 找节点 id（沿路径逐段优先匹配未归档节点 title；找不到返回 undefined） */
+function findIdByPath(nodes: StoryNode[], path: string, opts: { includeArchived?: boolean } = {}): string | undefined {
   const segs = path.split('/').map((s) => s.trim()).filter(Boolean);
   if (!segs.length) return undefined;
   let parentId: string | null = null;
   let curId: string | undefined;
   for (const seg of segs) {
-    const match: StoryNode | undefined = childrenOf(nodes, parentId).find((n) => n.title === seg);
+    const siblings = childrenOf(nodes, parentId);
+    const match: StoryNode | undefined = siblings.find((n) => !n.archived && n.title === seg)
+      ?? (opts.includeArchived ? siblings.find((n) => n.title === seg) : undefined);
     if (!match) return undefined;
     curId = match.id;
     parentId = match.id;
@@ -155,13 +150,13 @@ function findIdByPath(nodes: StoryNode[], path: string): string | undefined {
   return curId;
 }
 
-/** 确保父路径存在（逐段创建缺失类目，标 category 类型——它们是结构容器，不该出现在卡片等实体视图里），返回末段 id（parent 为空=根，返回 null） */
+/** 确保父路径存在（逐段匹配未归档节点，缺失则创建 category 容器），返回末段 id（parent 为空=根，返回 null） */
 function ensureParentPath(nodes: StoryNode[], parentPath: string | undefined): { nodes: StoryNode[]; parentId: string | null } {
   const segs = (parentPath ?? '').split('/').map((s) => s.trim()).filter(Boolean);
   let cur = nodes;
   let parentId: string | null = null;
   for (const seg of segs) {
-    const existing: StoryNode | undefined = childrenOf(cur, parentId).find((n) => n.title === seg);
+    const existing: StoryNode | undefined = childrenOf(cur, parentId).find((n) => !n.archived && n.title === seg);
     if (existing) { parentId = existing.id; continue; }
     const { nodes: next, node } = addNode(cur, parentId, { title: seg, type: 'category' });
     cur = next;
@@ -180,12 +175,9 @@ export interface ApplyResult {
 
 /**
  * 幂等地把 ops 应用到 nodes（不改入参）。
- * - insert：确保父路径存在；若父下已有同名节点则合并（正文追加、标签并集）而非重复建。
- * - update：按 path 定位（找不到跳过），正文追加、标签并集。
+ * - insert：确保父路径存在；若父下已有未归档同名节点则合并（正文追加、标签并集）而非重复建。
+ * - update：按 path 定位未归档节点（找不到跳过），正文追加、标签并集。
  * - archive：按 path 定位，置 archived=true。
- * - opts.sectionLabel：给定时，**仅角色(character)节点**的新增/追加正文归到 `## <label>` 小节下
- *   （如「第2卷 · 楼层 50~99」）——角色需要逐卷呈现变化过程；事件/地点/物品等
- *   保持平文追加，避免一条事实被卷标题切碎、时间轴/卡片显示乱序。
  */
 export function applyTreeOps(
   nodes: StoryNode[],
@@ -212,9 +204,8 @@ export function applyTreeOps(
       if (!title) { skipped++; continue; }
       const ensured = ensureParentPath(cur, op.parent);
       cur = ensured.nodes;
-      const twin = childrenOf(cur, ensured.parentId).find((n) => n.title === title);
+      const twin = childrenOf(cur, ensured.parentId).find((n) => !n.archived && n.title === title);
       if (twin) {
-        // 同名已存在 → 合并而非重复插入；顺带补上缺失的类型标注（影响分卷判定）
         const type = isStoryNodeType(op.type) ? op.type : undefined;
         if (type && !twin.type) cur = updateNode(cur, twin.id, { type });
         mergeInto(twin.id, op.content, toTags(op.keywords));
@@ -233,12 +224,12 @@ export function applyTreeOps(
         inserted++;
       }
     } else if (op.op === 'update') {
-      const id = op.path ? findIdByPath(cur, op.path) : undefined;
+      const id = op.path ? findIdByPath(cur, op.path, { includeArchived: false }) : undefined;
       if (!id) { skipped++; continue; }
       mergeInto(id, op.content, toTags(op.keywords));
       updated++;
     } else if (op.op === 'archive') {
-      const id = op.path ? findIdByPath(cur, op.path) : undefined;
+      const id = op.path ? findIdByPath(cur, op.path, { includeArchived: true }) : undefined;
       if (!id) { skipped++; continue; }
       cur = updateNode(cur, id, { archived: true });
       archived++;
@@ -250,16 +241,16 @@ export function applyTreeOps(
   return { nodes: cur, inserted, updated, archived, skipped };
 }
 
-/** 楼层区间 → 文本（与总结引擎同款说话人前缀格式） */
+/** 楼层区间 → 文本（跳过隐藏楼层与 OOC/系统消息，与总结引擎同款说话人前缀格式） */
 export function floorsToText(session: ChatSession, start: number, end: number): string {
   const lo = Math.max(0, Math.min(start, end));
   const hi = Math.min(session.messages.length - 1, Math.max(start, end));
   const lines: string[] = [];
   for (let i = lo; i <= hi; i++) {
     const m = session.messages[i];
-    if (!m) continue;
+    if (!m || m.role === 'system' || m.hidden || isOOCMessage(m)) continue;
     const isUser = m.role === 'user' || m.is_user === true;
-    const name = isUser ? (session.user?.name || 'User') : (session.character?.name || 'Character');
+    const name = m.name || (isUser ? (session.user?.name || 'User') : (session.character?.name || 'Character'));
     lines.push(`${name}: ${m.content}`);
   }
   return lines.join('\n\n');

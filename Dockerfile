@@ -8,7 +8,8 @@ RUN npm ci
 
 COPY . .
 ARG STE_SITE_URL=""
-RUN STE_SITE_URL="$STE_SITE_URL" node scripts/deploy/prepare.mjs --target app
+ARG STE_GIT_COMMIT=""
+RUN STE_SITE_URL="$STE_SITE_URL" STE_GIT_COMMIT="$STE_GIT_COMMIT" node scripts/deploy/prepare.mjs --target app
 
 # Production stage
 FROM nginx:alpine

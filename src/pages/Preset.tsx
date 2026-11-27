@@ -42,6 +42,7 @@ import { executeDeleteAction } from '@/lib/destructive-action';
 import { useAssetIdentityNavigation } from '@/hooks/use-asset-identity-navigation';
 import { presetContentFingerprint, presetOptionLabel } from '@/lib/preset-catalog';
 import { PresetDraftBoundary } from '@/components/preset/PresetDraftBoundary';
+import { CloudBoundAssetPushButton } from '@/components/tools/CloudAssetActions';
 import { getVaultEpoch } from '@/lib/vault/active';
 import { scopedKey } from '@/lib/vault/vault-scope';
 
@@ -441,6 +442,7 @@ export default function Preset() {
     const epoch = getVaultEpoch();
     const assertCurrent = () => { if (!isCurrent() || epoch !== getVaultEpoch() || epoch !== loadedEpoch.current) throw new Error(tr("当前预设或资料库已切换，请重新打开后保存")); };
     const now = Date.now();
+    let savedOk = false;
     try {
       assertCurrent();
       const base = currentItemId ? await getPreset(currentItemId) : undefined;
@@ -474,6 +476,7 @@ export default function Preset() {
           setOriginalPreset(preset);
           setOriginalFileName(result.title);
         };
+        savedOk = true;
         if (ownsLocation()) acceptLocalAsset(result.targetId, applySaved);
         else applySaved();
         await refreshSaved();
@@ -498,6 +501,7 @@ export default function Preset() {
       else applySaved();
       await refreshSaved();
       toast({ title: tr("预设已保存"), description: tr("修改已写入预设库，进入内置酒馆或重新刷新即可生效") });
+      savedOk = true;
     } catch (error: unknown) {
       if (!isCurrent()) return;
       toast({
@@ -506,6 +510,7 @@ export default function Preset() {
         variant: 'destructive',
       });
     } finally { saveInFlight.current = false; setSaving(false); }
+    return savedOk;
   }, [preset, originalPreset, originalFileName, fileName, currentItemId, savedItems, cowCharacterId, cowCharacterName, refreshSaved, toast, captureCurrent, acceptLocalAsset, ownsLocation]);
 
   const handleDiy = async () => {
@@ -580,6 +585,7 @@ export default function Preset() {
         <Save className="w-4 h-4 mr-1.5" /> {saving ? tr("保存中…") : currentItemId ? tr("保存修改") : tr("保存到预设库")}
       </Button>
       <Button type="button" variant="outline" size="sm" disabled={saving || !currentItemId} onClick={() => void handleDiy()}><Copy className="w-4 h-4 mr-1.5" />{tr("另存为 DIY 副本")}</Button>
+      <CloudBoundAssetPushButton sourcePath={savedItems.find(it => it.id === currentItemId)?.sourcePath} kind="preset" preset={preset} fallbackName={fileName} onBeforePush={async () => (isDirty ? Boolean(await handleSaveLocal()) : true)} />
       <label>
         <Button variant="outline" size="sm" asChild>
           <span><Download className="w-4 h-4 mr-1.5" />{tr(" 导入 JSON")}</span>

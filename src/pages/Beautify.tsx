@@ -1,6 +1,6 @@
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { useMemo, useEffect, useRef, useState  } from 'react';
+import { useMemo, useEffect, useRef, useState } from 'react';
 import { useBlocker, useNavigate } from 'react-router-dom';
 import { Palette, Save, MessageSquare, FileUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,8 @@ import { DEFAULT_BEAUTIFY, buildStatusPreview, normalizeBeautifyConfig, type Bea
 import { loadBeautify, saveBeautify } from '@/lib/beautify-store';
 import { importHelperScripts, type HelperScript } from '@/lib/roleplay/helper-settings';
 import { FrontendWorkbench, type FrontendWorkbenchHandle } from '@/components/FrontendWorkbench';
+import { preloadRoleplayPage } from '@/components/roleplay/RoleplayWorkspace';
+import { launchRoleplayTarget, reserveDetachedWindowForAsyncAction } from '@/lib/roleplay/detached-window';
 import { prepareStoryPlay } from '@/lib/roleplay/open-story';
 
 const fieldsText = (config: BeautifyConfig) => config.fields.map(field => field.label + ' | ' + field.path).join('\n');
@@ -128,7 +130,25 @@ export default function Beautify() {
     finally { saveInFlight.current = false; setSaving(false); }
   };
   const openChat = () => changeContext(() => {
-    void prepareStoryPlay(storyId, branchId).then(target => navigate(target.path)).catch(showError);
+    const epoch = getVaultEpoch();
+    const reservation = reserveDetachedWindowForAsyncAction();
+    void Promise.all([prepareStoryPlay(storyId, branchId), preloadRoleplayPage()])
+      .then(([target]) => {
+        if (epoch !== getVaultEpoch()) {
+          reservation?.cancelIfUnused();
+          return;
+        }
+        launchRoleplayTarget({
+          storyId: target.storyId,
+          branchId: target.branchId,
+          navigate,
+          reservation,
+        });
+      })
+      .catch((err) => {
+        reservation?.cancelIfUnused();
+        showError(err);
+      });
   });
   const finishTransition = () => {
     const action = pendingAction;
@@ -223,7 +243,15 @@ export default function Beautify() {
           </div>
         </div>}
       </>}
-      <AlertDialog open={pendingAction !== null || blocker.state === 'blocked'}>
+      <AlertDialog
+        open={pendingAction !== null || blocker.state === 'blocked'}
+        onOpenChange={(open) => {
+          if (!open && !saving) {
+            setPendingAction(null);
+            if (blocker.state === 'blocked') blocker.reset();
+          }
+        }}
+      >
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{tr("保存当前修改？")}</AlertDialogTitle><AlertDialogDescription>{tr("离开前可以保存草稿或配置，或放弃这次未保存的修改。")}</AlertDialogDescription></AlertDialogHeader>
           <AlertDialogFooter><Button variant="ghost" disabled={saving} onClick={() => { setPendingAction(null); if (blocker.state === 'blocked') blocker.reset(); }}>{tr("留在此页")}</Button>
             <Button variant="outline" disabled={saving} onClick={finishTransition}>{tr("放弃修改")}</Button>

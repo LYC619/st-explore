@@ -196,7 +196,7 @@ export function PresetCatalogDetails({ id, onDirty, onEdit, onImport, onSaved, o
           <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={busy} onClick={() => onEdit(id)}><PenSquare className="w-3.5 h-3.5 mr-1" />DIY</Button>
           {full && <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={busy} onClick={() => { setTrialOpened(true); setTrialVisible(true); }}><FlaskConical className="w-3.5 h-3.5 mr-1" />{tr("临时试用")}</Button>}
           <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={busy} onClick={importVersion}><Download className="w-3.5 h-3.5 mr-1" />{tr("导入同系列")}</Button>
-          <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={busy} onClick={() => void act(() => exportPresetPackage(id, 'json'))}><Upload className="w-3.5 h-3.5 mr-1" />{tr("导出预设")}</Button>
+          <Button type="button" variant="outline" size="sm" className="shrink-0 text-xs" disabled={busy || dirty} title={dirty ? tr("请先保存当前资料或内嵌脚本修改后再导出") : undefined} onClick={() => void act(() => exportPresetPackage(id, 'json'))}><Upload className="w-3.5 h-3.5 mr-1" />{tr("导出预设")}</Button>
           <Button type="button" variant="outline" size="icon" className="shrink-0 text-destructive" aria-label={tr("删除预设")} title={tr("删除预设")} disabled={busy} onClick={onDelete}><Trash2 className="w-3.5 h-3.5" /></Button>
         </div>}
       </header>

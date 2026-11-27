@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 import { useViewport } from '@/hooks/use-viewport';
 import { STAIConfigDialog } from '@/components/tools/STAIConfigDialog';
 import { STImportCard } from '@/components/tools/STImportCard';
+import { loadCloudConnections } from '@/lib/st-cloud/connections';
 import { isEmptyVault } from '@/lib/vault/empty-vault';
 import { AppLayout } from '@/components/AppLayout';
 import { Skeleton, StoryListSkeleton } from '@/components/ui/skeleton';
@@ -213,7 +214,7 @@ const Home = () => {
       return;
     }
     const root = await getAppConfig<string>('stRoot').catch(() => null);
-    setStConnected(!!root);
+    setStConnected(!!root || (await loadCloudConnections().catch(() => ({ connections: [] }))).connections.length > 0);
   }, []);
 
   useEffect(() => { void refreshStConnected(); }, [refreshStConnected]);

@@ -1,10 +1,11 @@
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { useMemo, useCallback, useEffect, useState  } from 'react';
+import { useMemo, useCallback, useEffect, useState } from 'react';
 import { Check, FolderOpen, Plus, RefreshCw } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
+import { prepareRoleplayForVaultSwitch } from '@/lib/roleplay/detached-window';
 import { isTauri } from '@/lib/vault/tauri-fs';
 import { loadVaultRegistry, VAULT_CHANGED_EVENT } from '@/lib/vault/vault-registry-store';
 import type { VaultProfile, VaultRegistry } from '@/lib/vault/vault-registry';
@@ -14,7 +15,7 @@ function activeProfile(registry: VaultRegistry | null): VaultProfile | null {
   return registry?.vaults.find((item) => item.id === registry.activeId) ?? null;
 }
 
-/** 客户端全局库切换器：只切换活动根目录，刷新应用以清空旧库的读缓存。 */
+/** 客户端全局库切换器：切换前先保存并收起活动酒馆/云伴侣子窗口，再刷新应用以清空旧库的读缓存。 */
 export function VaultSwitcher({ expanded }: { expanded: boolean }) {
   useI18n();
   const { toast } = useToast();
@@ -48,6 +49,7 @@ export function VaultSwitcher({ expanded }: { expanded: boolean }) {
     if (id === current?.id) return;
     setLoading(true);
     try {
+      await prepareRoleplayForVaultSwitch();
       const { selectRegisteredVaultForNextBoot } = await import('@/lib/vault/vault-registry-runtime');
       const profile = await selectRegisteredVaultForNextBoot(id);
       if (!profile) throw new Error(tr("所选库已不在注册表中，请刷新后重试"));
@@ -62,6 +64,7 @@ export function VaultSwitcher({ expanded }: { expanded: boolean }) {
   const addVault = async () => {
     setLoading(true);
     try {
+      await prepareRoleplayForVaultSwitch();
       const { chooseVaultForNextBoot } = await import('@/lib/vault/vault-registry-runtime');
       const profile = await chooseVaultForNextBoot();
       if (profile) reloadAfter(profile, tr("已打开文件库"));

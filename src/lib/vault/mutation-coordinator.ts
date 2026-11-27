@@ -1,7 +1,14 @@
 import { KeyedSerialQueue } from '@/lib/keyed-serial-queue';
 import type { VaultFs } from './fs';
 
-interface Coordinator { queue: KeyedSerialQueue; revision: number; activeCharacterSaves: Set<string> }
+interface Coordinator {
+  queue: KeyedSerialQueue;
+  revision: number;
+  activeCharacterSaves: Set<string>;
+  activeFileOperations: Set<string>;
+  activeRecordMoves: Set<string>;
+  activePortraitOperations: Set<string>;
+}
 const objects = new WeakMap<object, Coordinator>();
 const roots = new Map<string, Coordinator>();
 
@@ -10,7 +17,14 @@ export function mutationCoordinator(fs: VaultFs): Coordinator {
   const identity = fs.mutationIdentity ?? fs;
   const found = typeof identity === 'string' ? roots.get(identity) : objects.get(identity);
   if (found) return found;
-  const value: Coordinator = { queue: new KeyedSerialQueue(), revision: 0, activeCharacterSaves: new Set() };
+  const value: Coordinator = {
+    queue: new KeyedSerialQueue(),
+    revision: 0,
+    activeCharacterSaves: new Set(),
+    activeFileOperations: new Set(),
+    activeRecordMoves: new Set(),
+    activePortraitOperations: new Set(),
+  };
   if (typeof identity === 'string') roots.set(identity, value);
   else objects.set(identity, value);
   return value;

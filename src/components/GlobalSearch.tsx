@@ -5,7 +5,7 @@ import { useI18n, useLocalizedMemo } from '@/lib/i18n/react';
  * - Ctrl+F 覆盖 WebView2 页内查找并聚焦；↑↓ 选择、Enter 跳转、Esc 关闭
  * - 首次聚焦才拉数据（角色/故事走 archive-index 轻量列表，不读卡面与正文；焦点期内不重复拉）
  */
-import { useMemo, useCallback, useEffect, useRef, useState  } from 'react';
+import { useMemo, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import {
@@ -14,6 +14,7 @@ import {
 } from '@/lib/global-search';
 import { listCharacterIndex, listStoryIndex } from '@/lib/archive-index';
 import { listAssetIndex } from '@/lib/asset-index';
+import { getVaultEpoch, subscribeActiveVault } from '@/lib/vault/active';
 import { cn } from '@/lib/utils';
 import { LOADING_LABEL } from '@/lib/ui-copy';
 
@@ -31,23 +32,32 @@ export function GlobalSearch({ compact = false }: { compact?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [rawData, setRawData] = useState<RawSearchData | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const entries = useLocalizedMemo(
     () => (rawData ? buildSearchEntries(rawData) : null),
     [rawData],
   );
   const loadingRef = useRef(false);
 
+  useEffect(() => subscribeActiveVault(() => {
+    setRawData(null);
+    setLoadError(null);
+  }), []);
+
   const loadEntries = useCallback(async () => {
     if (loadingRef.current) return;
     loadingRef.current = true;
+    const epoch = getVaultEpoch();
+    setLoadError(null);
     try {
       const [characters, stories, worldbooks, presets, regexes] = await Promise.all([
-        listCharacterIndex().catch(() => []),
-        listStoryIndex().catch(() => []),
-        listAssetIndex('worldbooks').catch(() => []),
-        listAssetIndex('presets').catch(() => []),
-        listAssetIndex('regexes').catch(() => []),
+        listCharacterIndex(),
+        listStoryIndex(),
+        listAssetIndex('worldbooks'),
+        listAssetIndex('presets'),
+        listAssetIndex('regexes'),
       ]);
+      if (epoch !== getVaultEpoch()) return;
       setRawData({
         characters: characters.map((c) => ({
           id: c.id,
@@ -57,6 +67,10 @@ export function GlobalSearch({ compact = false }: { compact?: boolean } = {}) {
         stories: stories.map((s) => ({ id: s.id, title: s.title, characterId: s.characterId })),
         worldbooks, presets, regexes,
       });
+    } catch (err) {
+      if (epoch === getVaultEpoch()) {
+        setLoadError(err instanceof Error ? err.message : tr("无法读取索引数据"));
+      }
     } finally {
       loadingRef.current = false;
     }
@@ -153,7 +167,16 @@ export function GlobalSearch({ compact = false }: { compact?: boolean } = {}) {
 
       {showDrop && (
         <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-lg border border-[color:var(--border-normal)] bg-elevated shadow-[var(--shadow-popover)] py-1.5 max-h-[60vh] overflow-y-auto">
-          {entries === null ? (
+          {loadError ? (
+            <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-destructive">
+              <span className="min-w-0 truncate" title={loadError}>{tr("读取搜索索引未成功：{{v0}}", { v0: loadError })}</span>
+              <button
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); void loadEntries(); }}
+                className="shrink-0 underline hover:opacity-80"
+              >{tr("重试")}</button>
+            </div>
+          ) : entries === null ? (
             <p className="px-3.5 py-2 text-xs text-[color:var(--text-faint)]">{tr(LOADING_LABEL)}</p>
           ) : results.length === 0 ? (
             <p className="px-3.5 py-2 text-xs text-[color:var(--text-faint)]">{tr("没有匹配「{{v0}}」的内容", { v0: query.trim() })}</p>

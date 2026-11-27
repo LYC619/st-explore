@@ -122,12 +122,8 @@ async function readJson(fs: VaultFs, path: string): Promise<unknown> {
   return JSON.parse(await fs.readText(path)) as unknown;
 }
 
-async function safeList(fs: VaultFs, path: string): Promise<VaultEntry[]> {
-  try {
-    return (await fs.list(path)).filter((entry) => !entry.isSymlink);
-  } catch {
-    return [];
-  }
+async function listNonSymlink(fs: VaultFs, path: string): Promise<VaultEntry[]> {
+  return (await fs.list(path)).filter((entry) => !entry.isSymlink);
 }
 
 function authorField(value: unknown): string | undefined {
@@ -160,32 +156,42 @@ async function loadExtension(fs: VaultFs, directory: string): Promise<ArchivedEx
   const packagePath = joinPath(root, 'package.json');
   let manifestError: string | undefined;
 
-  try {
-    const raw = await readJson(fs, manifestPath);
-    if (!isRecord(raw)) throw new Error('manifest root is not an object');
-    return { ...extensionFromRecord(directory, raw), manifestPath };
-  } catch {
-    const manifestExists = (await fs.stat(manifestPath).catch(() => ({ exists: false, isDir: false }))).exists;
-    if (manifestExists) manifestError = tr("清单格式异常");
+  if ((await fs.stat(manifestPath)).exists) {
+    try {
+      const raw = await readJson(fs, manifestPath);
+      if (!isRecord(raw)) throw new Error('manifest root is not an object');
+      return { ...extensionFromRecord(directory, raw), manifestPath };
+    } catch {
+      manifestError = tr("清单格式异常");
+    }
   }
 
-  try {
-    const raw = await readJson(fs, packagePath);
-    if (!isRecord(raw)) throw new Error('package root is not an object');
-    return { ...extensionFromRecord(directory, raw), manifestPath: packagePath, manifestError };
-  } catch {
-    return {
-      directory,
-      name: directory,
-      path: root,
-      manifestError,
-    };
+  if ((await fs.stat(packagePath)).exists) {
+    try {
+      const raw = await readJson(fs, packagePath);
+      if (!isRecord(raw)) throw new Error('package root is not an object');
+      return { ...extensionFromRecord(directory, raw), manifestPath: packagePath, manifestError };
+    } catch {
+      return {
+        directory,
+        name: directory,
+        path: root,
+        manifestError: manifestError ?? tr("清单格式异常"),
+      };
+    }
   }
+
+  return {
+    directory,
+    name: directory,
+    path: root,
+    manifestError,
+  };
 }
 
 export async function loadExtensions(fs: VaultFs): Promise<ArchivedExtension[]> {
   const root = archivePath('extensions');
-  const directories = (await safeList(fs, root)).filter((entry) => entry.isDir);
+  const directories = (await listNonSymlink(fs, root)).filter((entry) => entry.isDir);
   return Promise.all(directories.map((entry) => loadExtension(fs, entry.name)));
 }
 
@@ -242,22 +248,18 @@ async function loadQuickReplySet(fs: VaultFs, entry: VaultEntry): Promise<QuickR
 
 export async function loadQuickReplySets(fs: VaultFs): Promise<QuickReplySet[]> {
   const root = archivePath('quick-replies');
-  const files = (await safeList(fs, root)).filter((entry) => !entry.isDir && entry.name.toLowerCase().endsWith('.json'));
+  const files = (await listNonSymlink(fs, root)).filter((entry) => !entry.isDir && entry.name.toLowerCase().endsWith('.json'));
   return Promise.all(files.map((entry) => loadQuickReplySet(fs, entry)));
 }
 
 export async function loadPersonas(fs: VaultFs): Promise<ArchivedPersona[]> {
   const manifestPath = archivePath('personas/personas.json');
-  let raw: unknown;
-  try {
-    raw = await readJson(fs, manifestPath);
-  } catch {
-    return [];
-  }
+  if (!(await fs.stat(manifestPath)).exists) return [];
+  const raw = await readJson(fs, manifestPath);
   if (!isRecord(raw) || !isRecord(raw.personas)) return [];
   const descriptions = isRecord(raw.personaDescriptions) ? raw.personaDescriptions : {};
   const avatarRoot = archivePath('personas/avatars');
-  const avatarNames = new Set((await safeList(fs, avatarRoot)).filter((entry) => !entry.isDir).map((entry) => entry.name));
+  const avatarNames = new Set((await listNonSymlink(fs, avatarRoot)).filter((entry) => !entry.isDir).map((entry) => entry.name));
 
   return Object.entries(raw.personas).map(([fileName, rawName]) => {
     const detail = isRecord(descriptions[fileName]) ? descriptions[fileName] : {};
@@ -276,20 +278,20 @@ export async function loadPersonas(fs: VaultFs): Promise<ArchivedPersona[]> {
 }
 
 async function countImmediateFiles(fs: VaultFs, relativePath: string): Promise<number> {
-  return (await safeList(fs, archivePath(relativePath))).filter((entry) => !entry.isDir).length;
+  return (await listNonSymlink(fs, archivePath(relativePath))).filter((entry) => !entry.isDir).length;
 }
 
 async function countFilesOneLevel(fs: VaultFs, relativePath: string): Promise<number> {
   const root = archivePath(relativePath);
-  const entries = await safeList(fs, root);
-  const nested = await Promise.all(entries.filter((entry) => entry.isDir).map((entry) => safeList(fs, joinPath(root, entry.name))));
+  const entries = await listNonSymlink(fs, root);
+  const nested = await Promise.all(entries.filter((entry) => entry.isDir).map((entry) => listNonSymlink(fs, joinPath(root, entry.name))));
   return entries.filter((entry) => !entry.isDir).length
     + nested.reduce((sum, children) => sum + children.filter((entry) => !entry.isDir).length, 0);
 }
 
 export async function loadOtherAssetOverview(fs: VaultFs): Promise<OtherAssetCategorySummary[]> {
   const [extensions, assets, quickReplies, personas, backgrounds, appearance, userMedia] = await Promise.all([
-    safeList(fs, archivePath('extensions')).then((entries) => entries.filter((entry) => entry.isDir).length),
+    listNonSymlink(fs, archivePath('extensions')).then((entries) => entries.filter((entry) => entry.isDir).length),
     countFilesOneLevel(fs, 'assets'),
     countImmediateFiles(fs, 'quick-replies'),
     loadPersonas(fs).then((items) => items.length),
