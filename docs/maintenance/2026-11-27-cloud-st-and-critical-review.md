@@ -63,5 +63,5 @@
 ### 尚未执行或留待用户实测的边界
 
 - **真实云端 SillyTavern 桌面实机联调**：云端直连与实机伴侣窗口已在单元测试与组件测试通过模拟原版 ST 1.14 端点、CSRF 轮换、503 容器唤醒与 Cloudflare 护盾响应完成验证；真实 Zeabur／自建酒馆网络环境、Turnstile 真人点击过盾与 Tauri 原生伴侣子窗口实际手感留待用户在桌面端实测确认。
-- **打包、合并与发布状态**：已基于 `feat/cloud-sillytavern-link` 提交 `4cdf82bd8dc6` 打出干净双包 `release/2026-11-27-cloud-st-link/`（`dirty: false`，`packaged-not-run`：安装版 `ST-Explorer-0.9.9-2026-11-27-cloud-st-link-setup.exe` `27,527,241` 字节，SHA256 `4956faa861bbe00d300f6193049474f0243eff19a0b44118269fdb178c388863`；免安装版 `STE-0.9.9-2026-11-27-cloud-st-link-portable.exe` `38,608,896` 字节，SHA256 `cf662b933816f8838b98f99437a56d0742785ef4b08bbfb272413c6e33d92b72`）。当前尚未合并 `main`、尚未推送远端、尚未升版本号，待用户桌面实测确认。
+- **打包、合并与发布状态**：针对用户首测 `2026-11-27-cloud-st-link`（`4cdf82bd8dc6`）反馈的「附属库切换发卡、角色库卡片被堵与重启黑屏转圈」，定位并根治了到期回收清理残留无清单嵌套空目录触发启动全库重复扫描、Tauri `vault_*`/`config_*` 同步命令阻塞界面主线程、附属库全量世界书重读与背景缩略图无上限并发读图四项问题（提交 `2b0f58f`），并重打干净双包 `release/2026-11-27-cloud-st-link-fix/`（`2b0f58fc4b6b`，`dirty: false`，`packaged-not-run`：安装版 `27,600,982` 字节，SHA256 `5bb2f1d775253ec0916f563f15d2e34f74cfeb59c105c6cc1f5f2aa4a2b2c509`；免安装版 `39,164,928` 字节，SHA256 `9ed6c1adf8b13ec6decc0af8dfeab0fae645b0a0ec06083deadd92251fc2734f`）。当前尚未合并 `main`、尚未推送远端，待用户桌面复验确认。
 - **Android 真机**：无真机环境，本轮仅验证 Web 构建与 `cap sync android` 通过。
