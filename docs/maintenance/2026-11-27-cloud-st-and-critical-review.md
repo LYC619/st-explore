@@ -63,5 +63,5 @@
 ### 尚未执行或留待用户实测的边界
 
 - **真实云端 SillyTavern 桌面实机联调**：云端直连与实机伴侣窗口已在单元测试与组件测试通过模拟原版 ST 1.14 端点、CSRF 轮换、503 容器唤醒与 Cloudflare 护盾响应完成验证；真实 Zeabur／自建酒馆网络环境、Turnstile 真人点击过盾与 Tauri 原生伴侣子窗口实际手感留待用户在桌面端实测确认。
-- **打包、合并与发布状态**：当前改动位于本地分支 `feat/cloud-sillytavern-link`，尚未合并 `main`、尚未推送远端、尚未升版本号，也尚未打新的桌面免安装/安装体验包（遵照约定，等用户确认后再打可实测批次包）。
+- **打包、合并与发布状态**：已基于 `feat/cloud-sillytavern-link` 提交 `4cdf82bd8dc6` 打出干净双包 `release/2026-11-27-cloud-st-link/`（`dirty: false`，`packaged-not-run`：安装版 `ST-Explorer-0.9.9-2026-11-27-cloud-st-link-setup.exe` `27,527,241` 字节，SHA256 `4956faa861bbe00d300f6193049474f0243eff19a0b44118269fdb178c388863`；免安装版 `STE-0.9.9-2026-11-27-cloud-st-link-portable.exe` `38,608,896` 字节，SHA256 `cf662b933816f8838b98f99437a56d0742785ef4b08bbfb272413c6e33d92b72`）。当前尚未合并 `main`、尚未推送远端、尚未升版本号，待用户桌面实测确认。
 - **Android 真机**：无真机环境，本轮仅验证 Web 构建与 `cap sync android` 通过。

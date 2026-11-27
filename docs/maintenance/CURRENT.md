@@ -1,8 +1,8 @@
 # ST Explorer 当前状态
 
-## 2026-11-27 云端 SillyTavern 直连伴侣窗口与四路子代理全仓审查加固已完成（分支待用户确认打包）
+## 2026-11-27 云端 SillyTavern 直连伴侣窗口与四路子代理全仓加固已完成并打出新双包（待用户验收）
 - 在分支 `feat/cloud-sillytavern-link` 完成「连接云端 SillyTavern 与独立实机伴侣窗口」（免插件直连 ST 1.12–1.18 原生接口、按连接隔离 Cookie/CSRF 会话池、独立实机窗口一键过盾登录、角色卡／聊天／世界书／预设带写前备份一键推回热刷、右下角悬浮胶囊一键收回新楼层），并经四路独立子代理全仓批判性审查完成 B1–B7 七批次修复（专用 WebView 权限边界、语言无关总结文件名前缀、聊天/世界书/预设/阅读包无损往返、Gemini 思维块过滤与 Anthropic 深度指令保序、多窗驻留锁与编辑器草稿防丢、清理静默吞错、补齐至 5,296 条英文词条）。见[设计方案](../superpowers/specs/2026-11-26-cloud-sillytavern-link-design.md)、[全仓审查汇总](../reviews/2026-11-27-multi-agent-critical-review.md)、[执行记录](2026-11-27-cloud-st-and-critical-review.md)。
-- 完整 `verify` 12/12（343 文件 / 2,752 前端单测、Rust 69 + Clippy 零警告、5,296 英文词条 / 6,287 调用）、无头 `smoke`、`cap sync android`、生产浏览器 E2E 14/14、内嵌酒馆与分屏 E2E 62/62（1 原有跳过）全绿。尚未合并 `main`、未推送远端、未打新桌面包；真实云酒馆实机联调待用户桌面验证。
+- 完整 `verify` 12/12（343 文件 / 2,752 前端单测、Rust 69 + Clippy 零警告、5,296 英文词条 / 6,287 调用）、无头 `smoke`、`cap sync android`、生产浏览器 E2E 14/14、内嵌酒馆与分屏 E2E 62/62（1 原有跳过）全绿。已打出干净双包 [2026-11-27-cloud-st-link](../../release/2026-11-27-cloud-st-link/使用与体验更新.md)（源码 `4cdf82bd8dc6`，`dirty: false`，`packaged-not-run`）；尚未合并 `main`、未推送远端；真实云酒馆实机联调待用户桌面验证。
 
 ## 2026-11-26 国际化与公开交付已合入 main、推送远端 CI 并打出新免安装包（待用户验收）
 - 已完成 `F1–F7` 全部补修、去过度防御瘦身及打开故事草稿防冲掉保护（`ba7b570`）：4,984 条英文词条 / 6,016 处调用，统一 `Lorebook`、`Standby`、`Chat styling`，保持内部枚举/标签键/预设导出路径跨语言一致，支持 `?lang=` 深链持久化、零环境变量 `docker compose up` 与 Nginx 全路由安全头。
@@ -25,10 +25,10 @@
 
 ## 分支、版本与交付
 
-- 当前分支：`feat/cloud-sillytavern-link`（基于 `main` `47dd6af` 切出，`origin/main` 未改动）；恢复时核对实际 HEAD/工作区。未合并 `main`、未推送远端、未升版、未打新体验包。
+- 当前分支：`feat/cloud-sillytavern-link`（基于 `main` `47dd6af` 切出，`origin/main` 未改动）；恢复时核对实际 HEAD/工作区。未合并 `main`、未推送远端、未升版。
 - 应用版本：`0.9.9`，本轮不提升版本号。
-- 最新体验包：[中英双语与公开交付免安装版](../../release/2026-11-26-i18n-and-delivery/使用与体验更新.md)，源码 `ba7b570b4e6f`，`dirty:false`、`packaged-not-run`（37,948,416 字节，SHA256 `7e14632ad2ffeaa86d6f809163a940c99694daefe7bfffa201139fc43ff767ac`），仅免安装，待用户桌面验收。含 NSIS 安装器的历史双包仍为 `2026-11-22-five-stage-hardening`（`689b19e723b5`）。
-- 本批仅免安装包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
+- 最新体验包：[云端酒馆直连与全仓加固双包](../../release/2026-11-27-cloud-st-link/使用与体验更新.md)，源码 `4cdf82bd8dc6`，`dirty: false`、`packaged-not-run`（安装版 `27,527,241` 字节，SHA256 `4956faa861bbe00d300f6193049474f0243eff19a0b44118269fdb178c388863`；免安装版 `38,608,896` 字节，SHA256 `cf662b933816f8838b98f99437a56d0742785ef4b08bbfb272413c6e33d92b72`），待用户桌面验收。上一版 `main` 免安装包为 `2026-11-26-i18n-and-delivery`（`ba7b570b4e6f`）。
+- 本批含 NSIS 安装版与免安装版双包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
 
 ## 现行产品决定
 
