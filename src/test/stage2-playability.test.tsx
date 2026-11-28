@@ -1,8 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CharacterLoadoutBar } from '@/components/character/CharacterLoadoutBar';
 import { GreetingsSection } from '@/components/character/GreetingsSection';
 import { normalizeCharacterCard } from '@/lib/adapters/st';
 import { saveRoleplayPreferences, type ArchiveMetaRecord } from '@/lib/archive-db';
@@ -12,7 +10,6 @@ import { setActiveVault } from '@/lib/vault/active';
 import { createMemFs } from '@/lib/vault/fs';
 import { createVault, type VaultBackend } from '@/lib/vault/vault-backend';
 import type { ArchiveCharacter, ArchiveStory } from '@/types/archive';
-import type { WorldBookItem } from '@/types/worldbook';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,7 +45,7 @@ function makeCharacter(overrides: Partial<ArchiveCharacter> = {}): ArchiveCharac
   };
 }
 
-describe('Stage 2 playability loop: greetings theater, branch-from-floor & loadout bar', () => {
+describe('Stage 2 playability loop: greetings theater & direct alternate greeting launch', () => {
   let vault: VaultBackend;
   let host: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -140,66 +137,14 @@ describe('Stage 2 playability loop: greetings theater, branch-from-floor & loado
 
     const altPill = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('备选 1'),
-    );
-    expect(altPill).toBeTruthy();
-
-    await act(async () => {
-      altPill!.click();
-    });
+    )!;
+    await act(async () => { altPill.click(); });
     expect(host.textContent).toContain('午夜的钟声敲响');
 
     const startBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('用这段开场白开聊'),
-    );
-    expect(startBtn).toBeTruthy();
-    await act(async () => {
-      startBtn!.click();
-    });
+    )!;
+    await act(async () => { startBtn.click(); });
     expect(onStartWithGreeting).toHaveBeenCalledWith(1);
-  });
-
-  it('renders CharacterLoadoutBar with linked worldbook & embedded assets and navigates tabs', async () => {
-    const wbRepo = vault.repo<WorldBookItem>('worldbooks');
-    await wbRepo.put({
-      id: 'wb-north',
-      title: '北境编年史',
-      worldbook: { entries: {} },
-      createdAt: 1,
-      updatedAt: 1,
-    });
-
-    const character = makeCharacter({
-      assets: [{ kind: 'worldbook', assetId: 'wb-north', relations: ['primary'] }],
-    });
-    const norm = normalizeCharacterCard(character.card);
-    const onSelectTab = vi.fn();
-
-    host = document.createElement('div');
-    document.body.appendChild(host);
-    root = createRoot(host);
-
-    await act(async () => {
-      root!.render(
-        <MemoryRouter>
-          <CharacterLoadoutBar character={character} norm={norm} onSelectTab={onSelectTab} />
-        </MemoryRouter>,
-      );
-    });
-    // Flush Promise.allSettled microtask
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(host.textContent).toContain('北境编年史');
-    expect(host.textContent).toContain('卡内自带 1 项');
-    expect(host.textContent).toContain('2 段开场白');
-
-    const greetingPill = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('2 段开场白'),
-    );
-    await act(async () => {
-      greetingPill!.click();
-    });
-    expect(onSelectTab).toHaveBeenCalledWith('greetings');
   });
 });

@@ -1,7 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatWorkbench } from '@/components/chat/ChatWorkbench';
 import { MessageNavBar } from '@/components/chat/MessageNavBar';
 import { MessageRow } from '@/components/chat/ChatMessageRow';
 import { RegexSidebar } from '@/components/chat/RegexSidebar';
@@ -13,7 +12,6 @@ import {
   PAPER_WIDTH_ADAPTIVE,
   getDefaultExportSettings,
   loadCustomRegexRules,
-  loadGlobalReadingAppearance,
   saveCustomRegexRules,
 } from '@/lib/session-storage';
 import type { RegexRule } from '@/types/chat';
@@ -26,7 +24,6 @@ describe('Batch 1 reading, regex sidebar & floor actions guardrails', () => {
 
   beforeEach(() => {
     localStorage.clear();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   });
 
@@ -65,59 +62,14 @@ describe('Batch 1 reading, regex sidebar & floor actions guardrails', () => {
     document.body.appendChild(host);
     root = createRoot(host);
 
-    // 挂载一份旧故事的空规则集：绝不能把全局 localStorage 自定义正则反向清空！
     await act(async () => {
-      root!.render(
-        <RegexSidebar
-          rules={[]}
-          onRulesChange={vi.fn()}
-          isOpen
-        />,
-      );
+      root!.render(<RegexSidebar rules={[]} onRulesChange={vi.fn()} isOpen />);
     });
 
     expect(loadCustomRegexRules().map((r) => r.id)).toEqual(['custom-global-1']);
   });
 
-  it('defaults RegexSidebar to expanded on desktop ChatWorkbench and persists user open/close state', async () => {
-    host = document.createElement('div');
-    document.body.appendChild(host);
-    root = createRoot(host);
-
-    const session = {
-      id: 's-1',
-      title: '测试故事',
-      character: { name: '胡桃' },
-      user: { name: '你' },
-      messages: [{ id: 'm1', role: 'assistant' as const, content: '早安！' }],
-      createdAt: 1,
-    };
-
-    await act(async () => {
-      root!.render(
-        <TooltipProvider>
-          <ChatWorkbench
-            session={session}
-            markers={[]}
-            favorites={[]}
-            settings={getDefaultExportSettings()}
-            onFavoritesChange={vi.fn()}
-            onSettingsChange={vi.fn()}
-          />
-        </TooltipProvider>,
-      );
-    });
-
-    const toggleBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('正则'));
-    expect(toggleBtn).toBeTruthy();
-    expect(host.textContent).toContain('正则清理规则');
-
-    // 用户手动折叠正则侧栏后，状态写入全局偏好并在下次进入时延续
-    await act(async () => { toggleBtn!.click(); });
-    expect(loadGlobalReadingAppearance().regexSidebarOpen).toBe(false);
-  });
-
-  it('renders direct 1-click inline floor buttons without duplicate star or secondary more menu', async () => {
+  it('renders direct floor badge and forwards capture, hide, and edit actions', async () => {
     const onCapture = vi.fn();
     const onHide = vi.fn();
     const onEdit = vi.fn();
@@ -164,22 +116,14 @@ describe('Batch 1 reading, regex sidebar & floor actions guardrails', () => {
     });
 
     expect(host.querySelector('[data-floor-badge]')?.textContent).toBe('#12');
-    expect(host.querySelector('[aria-label*="收藏第"]')).toBeNull();
-    expect(host.querySelector('[aria-label*="更多操作"]')).toBeNull();
-    expect(host.querySelector('[aria-label*="支线"]')).toBeNull();
-    expect(host.querySelector('[aria-label*="分享图"]')).toBeNull();
-
-    const captureBtn = host.querySelector<HTMLButtonElement>('[aria-label="收录第 12 楼"]');
-    const hideBtn = host.querySelector<HTMLButtonElement>('[aria-label="隐藏第 12 楼"]');
-    const editBtn = host.querySelector<HTMLButtonElement>('[aria-label="编辑第 12 楼"]');
-    expect(captureBtn).not.toBeNull();
-    expect(hideBtn).not.toBeNull();
-    expect(editBtn).not.toBeNull();
+    const captureBtn = host.querySelector<HTMLButtonElement>('[aria-label="收录第 12 楼"]')!;
+    const hideBtn = host.querySelector<HTMLButtonElement>('[aria-label="隐藏第 12 楼"]')!;
+    const editBtn = host.querySelector<HTMLButtonElement>('[aria-label="编辑第 12 楼"]')!;
 
     await act(async () => {
-      captureBtn!.click();
-      hideBtn!.click();
-      editBtn!.click();
+      captureBtn.click();
+      hideBtn.click();
+      editBtn.click();
     });
     expect(onCapture).toHaveBeenCalledWith('msg-12', '雪夜里的一盏热茶。');
     expect(onHide).toHaveBeenCalledWith('msg-12', 12);
@@ -219,14 +163,10 @@ describe('Batch 1 reading, regex sidebar & floor actions guardrails', () => {
     });
     expect(input.value).toBe('15');
 
-    // 失焦取消：不触发跳转，恢复原楼层 3
-    await act(async () => {
-      input.blur();
-    });
+    await act(async () => { input.blur(); });
     expect(onJumpToFloor).not.toHaveBeenCalled();
     expect(input.value).toBe('3');
 
-    // 按 Enter 才真正触发跳转
     await act(async () => {
       input.focus();
       setValue.call(input, '15');

@@ -1,200 +1,170 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   parseKeys,
   normalizeEntry,
   parseWorldBook,
   exportWorldBook,
   DEFAULT_ENTRY,
+  type WorldBook,
 } from '@/types/worldbook';
+import { changeWorldbookUid } from '@/lib/worldbook-uid';
+import { appendEntries } from '@/lib/worldbook-entry-copy';
+import { applyEntryFilters, type EntryFilterCriteria } from '@/hooks/use-entry-filters';
 
 describe('parseKeys', () => {
-  it('splits a comma-separated string into trimmed keys', () => {
+  it('splits comma-separated strings, trims arrays, filters nulls, and preserves regex slashes', () => {
     expect(parseKeys('alpha, beta ,  gamma')).toEqual(['alpha', 'beta', 'gamma']);
-  });
-
-  it('passes through an array, trimming and dropping empties', () => {
     expect(parseKeys(['  a ', '', 'b'])).toEqual(['a', 'b']);
-  });
-
-  it('returns empty array for empty string', () => {
     expect(parseKeys('')).toEqual([]);
+    expect(parseKeys(['a', null, undefined, 'b'] as unknown)).toEqual(['a', 'b']);
+    expect(parseKeys(['/dark.*night/i'])).toEqual(['/dark.*night/i']);
   });
 });
 
 describe('normalizeEntry', () => {
-  it('fills missing fields from DEFAULT_ENTRY and sets uid', () => {
+  it('fills missing fields from DEFAULT_ENTRY, parses keys, preserves explicit false/0, and keeps unknown fields', () => {
     const entry = normalizeEntry({}, 7);
     expect(entry.uid).toBe(7);
     expect(entry.position).toBe(DEFAULT_ENTRY.position);
     expect(entry.order).toBe(DEFAULT_ENTRY.order);
     expect(entry.enabled).toBe(true);
     expect(entry.key).toEqual([]);
+
+    const withKeys = normalizeEntry({ key: 'sword, shield', keysecondary: 'metal' }, 1);
+    expect(withKeys.key).toEqual(['sword', 'shield']);
+    expect(withKeys.keysecondary).toEqual(['metal']);
+
+    const falsy = normalizeEntry({ enabled: false, selective: false, order: 0 }, 2);
+    expect(falsy.enabled).toBe(false);
+    expect(falsy.selective).toBe(false);
+    expect(falsy.order).toBe(0);
+
+    expect(normalizeEntry({ someFutureField: 'keep-me' }, 3).someFutureField).toBe('keep-me');
   });
 
-  it('parses comma-separated key strings into arrays', () => {
-    const entry = normalizeEntry({ key: 'sword, shield', keysecondary: 'metal' }, 1);
-    expect(entry.key).toEqual(['sword', 'shield']);
-    expect(entry.keysecondary).toEqual(['metal']);
-  });
-
-  it('preserves explicit false/0 values rather than overriding with defaults', () => {
-    const entry = normalizeEntry({ enabled: false, selective: false, order: 0 }, 2);
-    expect(entry.enabled).toBe(false);
-    expect(entry.selective).toBe(false);
-    expect(entry.order).toBe(0);
-  });
-
-  it('keeps unknown passthrough fields', () => {
-    const entry = normalizeEntry({ someFutureField: 'keep-me' }, 3);
-    expect(entry.someFutureField).toBe('keep-me');
-  });
-});
-
-describe('parseWorldBook', () => {
-  it('parses entries given as a uid-keyed object', () => {
-    const wb = parseWorldBook({
-      name: 'Test Book',
-      entries: {
-        '0': { uid: 0, key: 'a', content: 'A' },
-        '1': { uid: 1, key: 'b', content: 'B' },
-      },
-    });
-    expect(Object.keys(wb.entries)).toHaveLength(2);
-    expect(wb.entries['0'].content).toBe('A');
-    expect(wb.entries['1'].key).toEqual(['b']);
-  });
-
-  it('parses entries given as an array, indexing by uid', () => {
-    const wb = parseWorldBook({
-      entries: [
-        { uid: 5, key: 'x', content: 'X' },
-        { uid: 9, key: 'y', content: 'Y' },
-      ],
-    });
-    expect(wb.entries['5'].content).toBe('X');
-    expect(wb.entries['9'].content).toBe('Y');
-  });
-
-  it('preserves top-level data (minus entries) in originalData for round-trip', () => {
-    const wb = parseWorldBook({
-      name: 'My Book',
-      description: 'desc',
-      entries: { '0': { uid: 0, content: 'c' } },
-    });
-    expect(wb.originalData?.name).toBe('My Book');
-    expect(wb.originalData?.description).toBe('desc');
-    expect(wb.originalData?.entries).toBeUndefined();
-  });
-});
-
-describe('exportWorldBook (round-trip)', () => {
-  it('re-emits keys joined back to comma-strings', () => {
-    const wb = parseWorldBook({
-      entries: { '0': { uid: 0, key: ['sword', 'shield'], content: 'c' } },
-    });
-    const out = JSON.parse(exportWorldBook(wb));
-    expect(out.entries['0'].key).toEqual(['sword', 'shield']);
-  });
-
-  it('preserves top-level metadata through parse → export', () => {
-    const source = {
-      name: 'RoundTrip',
-      description: 'd',
-      entries: { '0': { uid: 0, key: 'k', content: 'c' } },
-    };
-    const out = JSON.parse(exportWorldBook(parseWorldBook(source)));
-    expect(out.name).toBe('RoundTrip');
-    expect(out.description).toBe('d');
-    expect(out.entries['0'].key).toEqual(['k']);
-    expect(out.entries['0'].content).toBe('c');
-  });
-
-  it('forces record-key === String(uid) even if source key mismatched', () => {
-    // 源记录键 "99" 与 uid 5 不一致（ST 拒导入的根因）
-    const wb = parseWorldBook({ entries: { '99': { uid: 5, content: 'c' } } });
-    const out = JSON.parse(exportWorldBook(wb));
-    expect(Object.keys(out.entries)).toEqual(['5']);
-    expect(out.entries['5'].uid).toBe(5);
-  });
-
-  it('writes ST-style disable (inverted) and drops internal enabled', () => {
-    const wb = parseWorldBook({ entries: { '0': { uid: 0, disable: true, content: 'c' } } });
-    expect(wb.entries['0'].enabled).toBe(false); // 导入读对
-    const out = JSON.parse(exportWorldBook(wb));
-    expect(out.entries['0'].disable).toBe(true); // 导出写回 disable
-    expect(out.entries['0'].enabled).toBeUndefined(); // 不泄漏内部字段
-  });
-});
-
-describe('normalizeEntry — ST disable 反义', () => {
-  it('reads ST disable:true as enabled:false', () => {
+  it('handles ST disable inversion and legacy snake_case / string position / selectiveLogic / name fields', () => {
     expect(normalizeEntry({ disable: true }, 0).enabled).toBe(false);
-  });
-  it('reads ST disable:false as enabled:true', () => {
     expect(normalizeEntry({ disable: false }, 0).enabled).toBe(true);
-  });
-  it('falls back to enabled field when disable absent', () => {
     expect(normalizeEntry({ enabled: false }, 0).enabled).toBe(false);
-  });
-  it('defaults to enabled:true when neither present', () => {
     expect(normalizeEntry({}, 0).enabled).toBe(true);
-  });
-});
 
-describe('normalizeEntry — 老格式字段名 / position', () => {
-  it('maps snake_case legacy names to canonical fields', () => {
-    const e = normalizeEntry({
-      keys: ['a'],
-      secondary_keys: ['b'],
-      insertion_order: 50,
-      case_sensitive: true,
-      scan_depth: 10,
-      exclude_recursion: true,
-      group_weight: 30,
-      automation_id: 'auto',
+    const legacy = normalizeEntry({
+      keys: ['a'], secondary_keys: ['b'], insertion_order: 50, case_sensitive: true,
+      scan_depth: 10, exclude_recursion: true, group_weight: 30, automation_id: 'auto',
     }, 0);
-    expect(e.key).toEqual(['a']);
-    expect(e.keysecondary).toEqual(['b']);
-    expect(e.order).toBe(50);
-    expect(e.caseSensitive).toBe(true);
-    expect(e.scanDepth).toBe(10);
-    expect(e.excludeRecursion).toBe(true);
-    expect(e.groupWeight).toBe(30);
-    expect(e.automationId).toBe('auto');
-    // 老字段名清理掉，不污染
-    expect((e as Record<string, unknown>).keys).toBeUndefined();
-    expect((e as Record<string, unknown>).insertion_order).toBeUndefined();
-  });
+    expect(legacy).toMatchObject({
+      key: ['a'], keysecondary: ['b'], order: 50, caseSensitive: true,
+      scanDepth: 10, excludeRecursion: true, groupWeight: 30, automationId: 'auto',
+    });
+    expect((legacy as Record<string, unknown>).keys).toBeUndefined();
+    expect((legacy as Record<string, unknown>).insertion_order).toBeUndefined();
 
-  it('maps string position enums to numbers', () => {
     expect(normalizeEntry({ position: 'before_char' }, 0).position).toBe(0);
     expect(normalizeEntry({ position: 'after_char' }, 0).position).toBe(1);
     expect(normalizeEntry({ position: 'at_depth' }, 0).position).toBe(6);
-  });
-
-  it('treats legacy position:-1 as disabled', () => {
-    const e = normalizeEntry({ position: -1 }, 0);
-    expect(e.enabled).toBe(false);
-  });
-
-  it('collapses deprecated selectiveLogic:4 (XOR) to 0', () => {
+    expect(normalizeEntry({ position: -1 }, 0).enabled).toBe(false);
     expect(normalizeEntry({ selectiveLogic: 4 }, 0).selectiveLogic).toBe(0);
-  });
-
-  it('uses entry top-level name as comment fallback (NAI style)', () => {
     expect(normalizeEntry({ name: 'My Memo' }, 0).comment).toBe('My Memo');
-  });
-
-  it('preserves comment over name when both present', () => {
     expect(normalizeEntry({ name: 'n', comment: 'c' }, 0).comment).toBe('c');
   });
 });
 
-describe('parseKeys — 边界', () => {
-  it('filters out null/undefined elements in arrays', () => {
-    expect(parseKeys(['a', null, undefined, 'b'] as unknown)).toEqual(['a', 'b']);
+describe('parseWorldBook & exportWorldBook round-trip', () => {
+  it('parses uid-keyed objects and arrays, preserving top-level originalData', () => {
+    const fromObj = parseWorldBook({
+      name: 'My Book', description: 'desc',
+      entries: { '0': { uid: 0, key: 'a', content: 'A' }, '1': { uid: 1, key: 'b', content: 'B' } },
+    });
+    expect(Object.keys(fromObj.entries)).toHaveLength(2);
+    expect(fromObj.entries['0'].content).toBe('A');
+    expect(fromObj.entries['1'].key).toEqual(['b']);
+    expect(fromObj.originalData).toMatchObject({ name: 'My Book', description: 'desc' });
+    expect(fromObj.originalData?.entries).toBeUndefined();
+
+    const fromArr = parseWorldBook({ entries: [{ uid: 5, key: 'x', content: 'X' }, { uid: 9, key: 'y', content: 'Y' }] });
+    expect(fromArr.entries['5'].content).toBe('X');
+    expect(fromArr.entries['9'].content).toBe('Y');
   });
-  it('keeps regex-style key strings intact (no slash stripping)', () => {
-    expect(parseKeys(['/dark.*night/i'])).toEqual(['/dark.*night/i']);
+
+  it('preserves metadata, enforces record-key === String(uid), and writes ST disable without leaking enabled', () => {
+    const source = { name: 'RoundTrip', description: 'd', entries: { '0': { uid: 0, key: ['sword', 'shield'], content: 'c' } } };
+    const out = JSON.parse(exportWorldBook(parseWorldBook(source)));
+    expect(out).toMatchObject({ name: 'RoundTrip', description: 'd' });
+    expect(out.entries['0'].key).toEqual(['sword', 'shield']);
+    expect(out.entries['0'].content).toBe('c');
+
+    const mismatched = JSON.parse(exportWorldBook(parseWorldBook({ entries: { '99': { uid: 5, content: 'c' } } })));
+    expect(Object.keys(mismatched.entries)).toEqual(['5']);
+    expect(mismatched.entries['5'].uid).toBe(5);
+
+    const disabledWb = parseWorldBook({ entries: { '0': { uid: 0, disable: true, content: 'c' } } });
+    expect(disabledWb.entries['0'].enabled).toBe(false);
+    const disabledOut = JSON.parse(exportWorldBook(disabledWb));
+    expect(disabledOut.entries['0'].disable).toBe(true);
+    expect(disabledOut.entries['0'].enabled).toBeUndefined();
+  });
+});
+
+describe('worldbook UID editing & sorting', () => {
+  const mkUidBook = (): WorldBook => ({
+    entries: {
+      '10': { ...DEFAULT_ENTRY, uid: 10, content: '保留正文', extension: { enabled: true } },
+      '2': { ...DEFAULT_ENTRY, uid: 2, content: '另一条' },
+    },
+  });
+
+  it('preserves stable selection keys and exports the new UID without losing data', () => {
+    const original = mkUidBook();
+    const changed = changeWorldbookUid(original, '10', 0);
+    expect(changed.entries['10'].uid).toBe(0);
+    expect(original.entries['10'].uid).toBe(10);
+    const parsed = parseWorldBook(JSON.parse(exportWorldBook(changed)));
+    expect(Object.keys(parsed.entries)).toEqual(['0', '2']);
+    expect(parsed.entries['0']).toMatchObject({ uid: 0, content: '保留正文', extension: { enabled: true } });
+  });
+
+  it.each([-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid UID %s', (uid) => {
+    expect(() => changeWorldbookUid(mkUidBook(), '10', uid)).toThrow('非负安全整数');
+  });
+
+  it('rejects duplicate UID and missing selection, and sorts UID numerically in both directions', () => {
+    expect(() => changeWorldbookUid(mkUidBook(), '10', 2)).toThrow('已被占用');
+    expect(() => changeWorldbookUid(mkUidBook(), 'missing', 9)).toThrow('不存在');
+
+    const entries = Object.entries(changeWorldbookUid(mkUidBook(), '10', 1).entries);
+    const criteria: EntryFilterCriteria = {
+      searchQuery: '', searchScope: 'all', filterConstant: false, filterKeyword: false,
+      filterVector: false, filterEnabled: false, filterDisabled: false, filterPosition: 'all', sortMode: 'uid',
+    };
+    expect(applyEntryFilters(entries, criteria).map(([, e]) => e.uid)).toEqual([1, 2]);
+    expect(applyEntryFilters(entries, { ...criteria, sortMode: 'uid-desc' }).map(([, e]) => e.uid)).toEqual([2, 1]);
+  });
+});
+
+describe('appendEntries cross-book copy', () => {
+  const mkBook = (uids: number[]): WorldBook => ({
+    entries: Object.fromEntries(uids.map((u) => [String(u), normalizeEntry({ uid: u, key: [`k${u}`], content: `c${u}` }, u)])),
+    originalData: { name: '目标' },
+  });
+
+  it('assigns sequential UIDs past target max, deep-clones entries, and starts at 0 for empty target', () => {
+    const target = mkBook([0, 5]);
+    const src = mkBook([0, 1]);
+    const out = appendEntries(target, Object.values(src.entries));
+    expect(Object.keys(out.entries).sort()).toEqual(['0', '5', '6', '7'].sort());
+    expect(out.entries['6']).toMatchObject({ uid: 6, content: 'c0' });
+    expect(out.entries['7'].content).toBe('c1');
+    expect(out.entries['5'].content).toBe('c5');
+    expect(out.originalData).toEqual({ name: '目标' });
+
+    const empty = mkBook([]);
+    const srcEntry = normalizeEntry({ uid: 9, key: ['原'], content: '原文' }, 9);
+    const cloned = appendEntries(empty, [srcEntry]);
+    expect(Object.keys(cloned.entries)).toEqual(['0']);
+    expect(Object.keys(empty.entries)).toEqual([]);
+    cloned.entries['0'].content = '改过';
+    cloned.entries['0'].key.push('新增');
+    expect(srcEntry.content).toBe('原文');
+    expect(srcEntry.key).toEqual(['原']);
   });
 });

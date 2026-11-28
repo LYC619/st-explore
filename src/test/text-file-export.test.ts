@@ -8,10 +8,19 @@ import {
 } from '@/lib/text-file-export';
 
 describe('文本文件导出结果', () => {
-  it('Tauri 客户端同时允许保存导出文件和打开 ZIP 导入选择器', () => {
+  it('Tauri 客户端同时允许保存导出文件、打开导入选择器及自定义无边框窗口控制', () => {
+    const config = JSON.parse(readFileSync(resolve(process.cwd(), 'src-tauri/tauri.conf.json'), 'utf8'));
     const capability = JSON.parse(readFileSync(resolve(process.cwd(), 'src-tauri/capabilities/default.json'), 'utf8'));
-    expect(capability.permissions).toContain('dialog:allow-save');
-    expect(capability.permissions).toContain('dialog:allow-open');
+    expect(config.app.windows[0].decorations).toBe(false);
+    expect(capability.permissions).toEqual(expect.arrayContaining([
+      'dialog:allow-save',
+      'dialog:allow-open',
+      'core:window:allow-start-dragging',
+      'core:window:allow-minimize',
+      'core:window:allow-toggle-maximize',
+      'core:window:allow-close',
+      'core:window:allow-destroy',
+    ]));
   });
 
   it('Web 模式触发下载并返回 downloaded', async () => {

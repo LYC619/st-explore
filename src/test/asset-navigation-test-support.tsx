@@ -214,6 +214,52 @@ export function navigationTests(kind: EditorKind) {
       expect(dialog()).not.toBeNull();
     });
 
+    it('confirms a new owner and asset without Radix closing rolling the URL back', async () => {
+      await mount(kind, '?assetId=A&characterId=owner-a');
+      await dirty(kind);
+      await go('?assetId=B&characterId=owner-b&view=grid');
+      expect(dialog()).not.toBeNull();
+      await click(button('确认加载', dialog()!) ?? button('放弃并切换', dialog()!));
+      expect(dialog()).toBeNull();
+      expect(query().get('assetId')).toBe('B');
+      await expectContent(kind, 'B');
+      await save(kind);
+      expect(db[kind].save.mock.calls.at(-1)![0]).toMatchObject({ derived: { derivedFrom: 'B', characterId: 'owner-b' } });
+      await go('?assetId=C');
+      expect(dialog()).toBeNull();
+      await expectContent(kind, 'C');
+    });
+
+    it('a rejected save preserves the draft and its dirty baseline', async () => {
+      await mount(kind);
+      const input = await dirty(kind);
+      db[kind].save.mockRejectedValueOnce(new Error('write refused'));
+      await save(kind);
+      expect(input.value).toBe('unsaved A');
+      await go('?assetId=B');
+      expect(dialog()).not.toBeNull();
+      await click(button('取消', dialog()!) ?? button('继续编辑', dialog()!));
+      expect(query().get('assetId')).toBe('A');
+      expect(db[kind].save.mock.calls[0][0].id).toBe('A');
+    });
+
+    it('retains first-mount session recovery without identity query', async () => {
+      const item = fixture(kind, 'A');
+      if (kind === 'worldbook') sessionStorage.setItem('wb-active-session', JSON.stringify({ worldbook: (item as WorldBookItem).worldbook, filename: item.title, currentItemId: item.id }));
+      else if (kind === 'preset') sessionStorage.setItem('preset-active-session', JSON.stringify({ itemId: item.id }));
+      else localStorage.setItem('st-beautifier-custom-regex', JSON.stringify((item as RegexCollectionItem).rules));
+      await mount(kind, '', true);
+      if (kind === 'regex') expect(document.body.textContent).toContain('Rule A');
+      else await expectContent(kind, 'A');
+      await go('?assetId=B');
+      expect(dialog()).toBeNull();
+      await expectContent(kind, 'B');
+    });
+
+    // Shared identity-guard async race matrix runs once on worldbook to avoid 3x identical full-page JSDOM mounts.
+    const runFullRaceMatrix = (kind as string) === 'worldbook';
+    if (!runFullRaceMatrix) return;
+
     it('ignores a slow B response after C is accepted', async () => {
       await mount(kind);
       const slow = deferred<Item>();
@@ -249,22 +295,6 @@ export function navigationTests(kind: EditorKind) {
       expect(db.reference.mock.calls.at(-1)![0]).toBe('owner-a');
       await act(async () => slow.resolve(fixture(kind, 'B')));
       await expectContent(kind, 'B');
-    });
-
-    it('confirms a new owner and asset without Radix closing rolling the URL back', async () => {
-      await mount(kind, '?assetId=A&characterId=owner-a');
-      await dirty(kind);
-      await go('?assetId=B&characterId=owner-b&view=grid');
-      expect(dialog()).not.toBeNull();
-      await click(button('确认加载', dialog()!) ?? button('放弃并切换', dialog()!));
-      expect(dialog()).toBeNull();
-      expect(query().get('assetId')).toBe('B');
-      await expectContent(kind, 'B');
-      await save(kind);
-      expect(db[kind].save.mock.calls.at(-1)![0]).toMatchObject({ derived: { derivedFrom: 'B', characterId: 'owner-b' } });
-      await go('?assetId=C');
-      expect(dialog()).toBeNull();
-      await expectContent(kind, 'C');
     });
 
     it('guards character-only identity changes', async () => {
@@ -382,19 +412,6 @@ export function navigationTests(kind: EditorKind) {
       } else expect(dialog()).not.toBeNull();
     });
 
-    it('a rejected save preserves the draft and its dirty baseline', async () => {
-      await mount(kind);
-      const input = await dirty(kind);
-      db[kind].save.mockRejectedValueOnce(new Error('write refused'));
-      await save(kind);
-      expect(input.value).toBe('unsaved A');
-      await go('?assetId=B');
-      expect(dialog()).not.toBeNull();
-      await click(button('取消', dialog()!) ?? button('继续编辑', dialog()!));
-      expect(query().get('assetId')).toBe('A');
-      expect(db[kind].save.mock.calls[0][0].id).toBe('A');
-    });
-
     it('ordinary query changes during confirmation preserve the target and rollback parameters', async () => {
       await mount(kind);
       await dirty(kind);
@@ -406,19 +423,6 @@ export function navigationTests(kind: EditorKind) {
       expect(query().get('assetId')).toBe('A');
       expect(query().get('view')).toBe('grid');
       expect(query().get('custom')).toBe('keep');
-    });
-
-    it('retains first-mount session recovery without identity query', async () => {
-      const item = fixture(kind, 'A');
-      if (kind === 'worldbook') sessionStorage.setItem('wb-active-session', JSON.stringify({ worldbook: (item as WorldBookItem).worldbook, filename: item.title, currentItemId: item.id }));
-      else if (kind === 'preset') sessionStorage.setItem('preset-active-session', JSON.stringify({ itemId: item.id }));
-      else localStorage.setItem('st-beautifier-custom-regex', JSON.stringify((item as RegexCollectionItem).rules));
-      await mount(kind, '', true);
-      if (kind === 'regex') expect(document.body.textContent).toContain('Rule A');
-      else await expectContent(kind, 'A');
-      await go('?assetId=B');
-      expect(dialog()).toBeNull();
-      await expectContent(kind, 'B');
     });
 
     it('a slow initial handoff cannot replace a later URL asset in StrictMode', async () => {

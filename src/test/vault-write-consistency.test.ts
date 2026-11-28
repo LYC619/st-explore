@@ -1,15 +1,19 @@
 // Regression coverage through the public save entry points; synthetic data only.
-import { afterEach, describe, expect, it } from 'vitest';
-import { createMemFs } from '@/lib/vault/fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMemFs, type VaultFs } from '@/lib/vault/fs';
 import { createVault } from '@/lib/vault/vault-backend';
 import { setActiveVault } from '@/lib/vault/active';
-import { saveCharacter, updateCharacter, saveArchiveStory, saveLibraryTagPreferences, saveRoleplayPreferences,
-  setArchiveSchemaVersion, writePresetTagPreferences } from '@/lib/archive-db';
+import {
+  saveArchiveStory, saveCharacter, saveLibraryTagPreferences, saveRoleplayPreferences,
+  setArchiveSchemaVersion, updateCharacter, writePresetTagPreferences,
+} from '@/lib/archive-db';
 import { normalizeLibraryTagPreferences } from '@/lib/library-tag-preferences';
 import type { ArchiveCharacter, ArchiveStory } from '@/types/archive';
 import type { STCharacterCard } from '@/lib/png-parser';
 import { ARCHIVE_SCHEMA_VERSION } from '@/lib/archive-schema';
 import { needsArchiveMigration } from '@/lib/archive-migrate';
+import { recoverCharacterSaves, saveCharacterFiles } from '@/lib/vault/character-save';
+import { mutationCoordinator, withVaultMutation } from '@/lib/vault/mutation-coordinator';
 
 const character = (id: string): ArchiveCharacter => ({
   id, name: 'Synthetic same-name character', card: { name: 'Synthetic' } as STCharacterCard,
@@ -35,6 +39,7 @@ describe('file vault write consistency', () => {
     await setArchiveSchemaVersion(ARCHIVE_SCHEMA_VERSION);
     expect(await needsArchiveMigration()).toBe(false);
   });
+
   it('gates old builds before journal publication and never downgrades the gate through stale settings', async () => {
     const base = createMemFs();
     await base.writeText('库信息.json', JSON.stringify({ id: 'archive-schema', updatedAt: 1, schemaVersion: 2, custom: 'kept' }));
@@ -51,57 +56,44 @@ describe('file vault write consistency', () => {
     await vault.repo<{ id: string; updatedAt: number; schemaVersion: number }>('archiveMeta').put({ id: 'archive-schema', updatedAt: 2, schemaVersion: 2 });
     expect(JSON.parse(await base.readText('库信息.json')).schemaVersion).toBe(ARCHIVE_SCHEMA_VERSION);
   });
-  it('keeps both same-name characters after concurrent saves and reopen', async () => {
+
+  it('keeps both same-name characters and same-title stories after concurrent saves and reopen', async () => {
     const fs = createMemFs(), vault = createVault(fs);
     setActiveVault(vault);
     await vault.repo('characters').list();
     await Promise.all([saveCharacter(character('synthetic-c1')), saveCharacter(character('synthetic-c2'))]);
-    const profiles = Object.keys(fs.dump()).filter(path => path.endsWith('/档案.json'));
-    expect(profiles).toHaveLength(2);
-    const first = await vault.repo<ArchiveCharacter>('characters').get('synthetic-c1');
-    const second = await vault.repo<ArchiveCharacter>('characters').get('synthetic-c2');
-    expect(first?.id).toBe('synthetic-c1');
-    expect(second?.id).toBe('synthetic-c2');
+    expect(Object.keys(fs.dump()).filter(path => path.endsWith('/档案.json'))).toHaveLength(2);
     expect(await createVault(fs).repo('characters').list()).toHaveLength(2);
-  });
 
-  it('keeps both same-title stories after concurrent saves and reopen', async () => {
-    const fs = createMemFs(), vault = createVault(fs);
-    setActiveVault(vault);
     await vault.repo('archiveStories').list();
     await Promise.all([saveArchiveStory(story('synthetic-s1')), saveArchiveStory(story('synthetic-s2'))]);
     expect(Object.keys(fs.dump()).filter(path => path.endsWith('/故事.json'))).toHaveLength(2);
-    const found = await Promise.all(['synthetic-s1', 'synthetic-s2'].map(id => vault.repo('archiveStories').get(id)));
-    expect(found.filter(Boolean)).toHaveLength(2);
     expect(await createVault(fs).repo('archiveStories').list()).toHaveLength(2);
   });
 
-  it('does not publish a new character when PNG staging fails', async () => {
-    const base = createMemFs();
-    const fs = { ...base, async writeBinary() { throw new Error('synthetic PNG failure'); } };
-    const vault = createVault(fs), repo = vault.repo<ArchiveCharacter>('characters');
-    await expect(repo.put({ ...character('synthetic-c1'), pngBase64: 'bmV3' })).rejects.toThrow('synthetic PNG failure');
-    const current = await repo.get('synthetic-c1');
-    const reopened = await createVault(base).repo<ArchiveCharacter>('characters').get('synthetic-c1');
-    expect(current).toBeUndefined();
-    expect(reopened).toBeUndefined();
-  });
+  it('rolls back character profile/PNG on PNG staging, replacement, or removal failures', async () => {
+    const stageBase = createMemFs();
+    const stageVault = createVault({ ...stageBase, async writeBinary() { throw new Error('synthetic PNG failure'); } });
+    await expect(stageVault.repo<ArchiveCharacter>('characters').put({ ...character('synthetic-c1'), pngBase64: 'bmV3' })).rejects.toThrow('synthetic PNG failure');
+    expect(await createVault(stageBase).repo<ArchiveCharacter>('characters').get('synthetic-c1')).toBeUndefined();
 
-  it('keeps the old complete character when PNG replacement fails', async () => {
     const base = createMemFs();
-    let fail = false;
-    const fs = { ...base, async writeBinary(path: string, value: string) {
-      if (fail) throw new Error('synthetic PNG failure');
-      await base.writeBinary(path, value);
-    } };
-    const vault = createVault(fs);
-    setActiveVault(vault);
+    let failBin = false, failRemove = false;
+    const fs = {
+      ...base,
+      async writeBinary(path: string, value: string) { if (failBin) throw new Error('synthetic PNG failure'); await base.writeBinary(path, value); },
+      async removeFile(path: string) { if (failRemove && path.endsWith('/卡片.png')) throw new Error('synthetic remove failure'); await base.removeFile(path); },
+    };
+    const vault = createVault(fs); setActiveVault(vault);
     const old = { ...character('synthetic-c1'), pngBase64: 'b2xk' };
     await saveCharacter(old);
-    fail = true;
-    await expect(updateCharacter(old.id, () => ({ subtitle: 'Synthetic new metadata', pngBase64: 'bmV3', updatedAt: 2 }))).rejects.toThrow('synthetic PNG failure');
-    const reopened = await createVault(base).repo<ArchiveCharacter>('characters').get('synthetic-c1');
-    expect(reopened).toEqual(old);
+    failBin = true;
+    await expect(updateCharacter(old.id, () => ({ subtitle: 'new', pngBase64: 'bmV3', updatedAt: 2 }))).rejects.toThrow('synthetic PNG failure');
+    expect(await createVault(base).repo<ArchiveCharacter>('characters').get('synthetic-c1')).toEqual(old);
+
+    failBin = false; failRemove = true;
+    await expect(vault.repo<ArchiveCharacter>('characters').put({ ...old, pngBase64: undefined, updatedAt: 2 })).rejects.toThrow('synthetic remove failure');
+    expect(await createVault(base).repo<ArchiveCharacter>('characters').get('synthetic-c1')).toEqual(old);
   });
 
   it('serializes character renames with child story creation', async () => {
@@ -115,8 +107,7 @@ describe('file vault write consistency', () => {
       if (hold && path === oldParent) { hold = false; reached(); await gate; }
       return entries;
     } };
-    const vault = createVault(fs);
-    setActiveVault(vault);
+    const vault = createVault(fs); setActiveVault(vault);
     await saveCharacter(character('synthetic-c1'));
     hold = true;
     const pending = saveArchiveStory({ ...story('synthetic-s1'), characterId: 'synthetic-c1' });
@@ -129,27 +120,10 @@ describe('file vault write consistency', () => {
     unblock();
     await Promise.all([pending, rename]);
     expect((await base.stat(`${oldParent}/Synthetic same-title story/故事.json`)).exists).toBe(false);
-    expect((await vault.repo('archiveStories').get('synthetic-s1'))?.id).toBe('synthetic-s1');
     expect((await createVault(base).repo('archiveStories').get('synthetic-s1'))?.id).toBe('synthetic-s1');
   });
 
-  it('rolls back profile changes when PNG removal fails', async () => {
-    const base = createMemFs();
-    let fail = false;
-    const fs = { ...base, async removeFile(path: string) {
-      if (fail && path.endsWith('/卡片.png')) throw new Error('synthetic remove failure');
-      await base.removeFile(path);
-    } };
-    const repo = createVault(fs).repo<ArchiveCharacter>('characters');
-    const old = { ...character('synthetic-c1'), pngBase64: 'b2xk' };
-    await repo.put(old);
-    fail = true;
-    await expect(repo.put({ ...old, pngBase64: undefined, updatedAt: 2 })).rejects.toThrow('synthetic remove failure');
-    const reopened = await createVault(base).repo<ArchiveCharacter>('characters').get('synthetic-c1');
-    expect(reopened).toEqual(old);
-  });
-
-  it('preserves all four concurrently updated settings families', async () => {
+  it('preserves concurrently updated settings families and coordinates separate handles with shared mutationIdentity', async () => {
     const fs = createMemFs();
     setActiveVault(createVault(fs));
     await Promise.all([
@@ -159,20 +133,33 @@ describe('file vault write consistency', () => {
       writePresetTagPreferences({ id: 'preset-tags', updatedAt: 1, categories: [], tags: ['Synthetic preset tag'], hidden: [] }, 0),
     ]);
     const current = JSON.parse(await fs.readText('库信息.json'));
-    expect(current.schemaVersion).toBe(42);
-    expect(current.libraryTags.customTags).toEqual(['Synthetic tag']);
-    expect(current.roleplay.mainProfileId).toBe('synthetic-main');
-    expect(current.presetTags.tags).toEqual(['Synthetic preset tag']);
-  });
+    expect(current).toMatchObject({
+      schemaVersion: 42, libraryTags: { customTags: ['Synthetic tag'] },
+      roleplay: { mainProfileId: 'synthetic-main' }, presetTags: { tags: ['Synthetic preset tag'] },
+    });
 
-  it('coordinates separate handles and refreshes their path indexes', async () => {
-    const fs = createMemFs(), first = createVault({ ...fs }), second = createVault({ ...fs });
+    const coordFs = createMemFs(), first = createVault({ ...coordFs }), second = createVault({ ...coordFs });
     await Promise.all([first.repo('characters').list(), second.repo('characters').list()]);
     await Promise.all([first.repo<ArchiveCharacter>('characters').put(character('a')), second.repo<ArchiveCharacter>('characters').put(character('b'))]);
     expect((await first.repo('characters').list()).map(item => item.id).sort()).toEqual(['a', 'b']);
     await first.repo<ArchiveCharacter>('characters').put({ ...character('a'), name: 'Moved' });
     await second.repo<ArchiveStory>('archiveStories').put({ ...story('s'), characterId: 'a' });
-    expect(await createVault(fs).pathOf('archiveStories', 's')).toContain('角色/Moved/故事/');
+    expect(await createVault(coordFs).pathOf('archiveStories', 's')).toContain('角色/Moved/故事/');
+
+    const sharedIdentity = `native:d:/synthetic-dual-window-${crypto.randomUUID()}`;
+    const handleA: VaultFs = { ...createMemFs(), mutationIdentity: sharedIdentity };
+    const handleB: VaultFs = { ...createMemFs(), mutationIdentity: sharedIdentity };
+    expect(mutationCoordinator(handleA)).toBe(mutationCoordinator(handleB));
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const lockGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const m1 = withVaultMutation(handleA, async () => { events.push('A-start'); await lockGate; events.push('A-end'); return 'A'; });
+    const m2 = withVaultMutation(handleB, async () => { events.push('B-start', 'B-end'); return 'B'; });
+    await vi.waitFor(() => expect(events).toEqual(['A-start']));
+    releaseFirst();
+    await expect(Promise.all([m1, m2])).resolves.toEqual(['A', 'B']);
+    expect(events).toEqual(['A-start', 'A-end', 'B-start', 'B-end']);
+    expect(mutationCoordinator(handleA).revision).toBe(2);
   });
 
   async function interruptedRename() {
@@ -182,7 +169,8 @@ describe('file vault write consistency', () => {
     const oldDir = '角色/Synthetic same-name character';
     await base.writeText(`${oldDir}/user-note.txt`, 'synthetic user file');
     let interrupted = false;
-    const broken = { ...base,
+    const broken = {
+      ...base,
       async writeBinary(path: string, data: string) {
         if (path === '角色/Renamed/卡片.png') { interrupted = true; throw new Error('synthetic interruption'); }
         await base.writeBinary(path, data);
@@ -196,47 +184,50 @@ describe('file vault write consistency', () => {
     return { base, old, oldDir };
   }
 
-  it('recovers an interrupted renamed profile/PNG pair before indexing and preserves user files', async () => {
-    const { base, old, oldDir } = await interruptedRename();
-    expect((await base.stat('角色/Renamed/档案.json')).exists).toBe(true);
-    expect(await createVault(base).repo('characters').get('c')).toEqual(old);
-    expect(await base.readText(`${oldDir}/user-note.txt`)).toBe('synthetic user file');
-    expect((await base.stat('角色/Renamed')).exists).toBe(false);
-  });
-
-  it('lets two library handles recover an interrupted rename without racing the rollback', async () => {
+  it('recovers interrupted renames across single/dual handles, rolls back pre-commit saveCharacterFiles, and blocks tampered snapshots', async () => {
     const { base, old, oldDir } = await interruptedRename();
     const first = createVault({ ...base }), second = createVault({ ...base });
-    const recovered = await Promise.all([
-      first.repo('characters').get('c'), second.repo('characters').get('c'),
-    ]);
-    expect(recovered).toEqual([old, old]);
+    expect(await Promise.all([first.repo('characters').get('c'), second.repo('characters').get('c')])).toEqual([old, old]);
     expect(await base.readText(`${oldDir}/user-note.txt`)).toBe('synthetic user file');
     expect((await base.stat('角色/Renamed')).exists).toBe(false);
-    expect(Object.keys(base.dump()).filter(path => path.includes('/character-saves/'))).toEqual([]);
-  });
+    expect(Object.keys(base.dump()).filter(p => p.includes('/character-saves/'))).toEqual([]);
 
-  it('blocks recovery if the target was externally changed and preserves both versions', async () => {
-    const { base } = await interruptedRename();
+    const { base: extBase } = await interruptedRename();
     const changed = JSON.stringify({ ...character('c'), name: 'External change' });
-    await base.writeText('角色/Renamed/档案.json', changed);
-    await expect(createVault(base).repo('characters').list()).rejects.toThrow('恢复记录与文件不一致');
-    expect(await base.readText('角色/Renamed/档案.json')).toBe(changed);
-    expect(Object.keys(base.dump()).some(path => path.endsWith('/before-profile'))).toBe(true);
+    await extBase.writeText('角色/Renamed/档案.json', changed);
+    await expect(createVault(extBase).repo('characters').list()).rejects.toThrow('恢复记录与文件不一致');
+    expect(await extBase.readText('角色/Renamed/档案.json')).toBe(changed);
+
+    const { base: corruptBase } = await interruptedRename();
+    const backup = Object.keys(corruptBase.dump()).find(p => p.endsWith('/before-profile'))!;
+    await corruptBase.writeText(backup, '{}');
+    await expect(createVault(corruptBase).repo('characters').list()).rejects.toThrow('恢复记录与文件不一致');
+
+    const rawBase = createMemFs();
+    const pJson = (id: string, name: string, rev: number) => JSON.stringify({ id, name, rev });
+    await rawBase.writeText('角色/旧名/档案.json', pJson('c-1', '旧名', 1));
+    await rawBase.writeBinary('角色/旧名/卡片.png', 'b2xkLXBuZw==');
+    let kill = false;
+    const killedFs: VaultFs = {
+      ...rawBase,
+      async writeText(path, content) {
+        if (path.endsWith('/committed.json')) { kill = true; throw new Error('SIGKILL'); }
+        if (kill) throw new Error('process dead');
+        await rawBase.writeText(path, content);
+      },
+      async rename(from, to) { if (kill) throw new Error('process dead'); await rawBase.rename(from, to); },
+    };
+    await expect(saveCharacterFiles(killedFs, { id: 'c-1', from: '角色/旧名', to: '角色/新名', profile: pJson('c-1', '新名', 2), png: 'bmV3LXBuZw==', derivedUnchanged: false })).rejects.toThrow('process dead');
+    await recoverCharacterSaves(rawBase);
+    expect(await rawBase.readText('角色/旧名/档案.json')).toBe(pJson('c-1', '旧名', 1));
+    expect((await rawBase.stat('角色/新名')).exists).toBe(false);
+    expect((await rawBase.stat('.ste-control')).exists).toBe(false);
   });
 
-  it('rejects a corrupted rollback snapshot before changing the target', async () => {
-    const { base } = await interruptedRename();
-    const backup = Object.keys(base.dump()).find(path => path.endsWith('/before-profile'))!;
-    await base.writeText(backup, '{}');
-    const current = await base.readText('角色/Renamed/档案.json');
-    await expect(createVault(base).repo('characters').list()).rejects.toThrow('恢复记录与文件不一致');
-    expect(await base.readText('角色/Renamed/档案.json')).toBe(current);
-  });
-
-  it.each(['cleanup', 'acknowledgement'])('keeps a committed save successful after lost %s', async fault => {
+  it.each(['cleanup', 'acknowledgement'] as const)('keeps a committed save successful after lost %s', async fault => {
     const base = createMemFs();
-    const fs = { ...base,
+    const fs = {
+      ...base,
       async writeText(path: string, content: string) {
         await base.writeText(path, content);
         if (fault === 'acknowledgement' && path.endsWith('/committed.json')) throw new Error('synthetic lost response');

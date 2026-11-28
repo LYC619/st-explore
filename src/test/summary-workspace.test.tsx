@@ -1,81 +1,77 @@
-import { act, forwardRef, useImperativeHandle, useState, type ReactNode } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ArchiveStory } from '@/types/archive';
-import type { SummaryKind } from '@/types/summary';
-import type { RecordWorkbenchHandle } from '@/components/organize/RecordWorkbench';
-
-const workbenchBehavior = vi.hoisted(() => ({ unsaved: false }));
-
-vi.mock('@/components/organize/RecordWorkbench', () => ({
-  RecordWorkbench: forwardRef<RecordWorkbenchHandle, Record<string, unknown>>(function MockWorkbench(props, ref) {
-    const record = props.record as { title?: string } | null;
-    useImperativeHandle(ref, () => ({
-      startManual: vi.fn(),
-      regenerate: vi.fn(),
-      hasUnsavedDraft: () => workbenchBehavior.unsaved,
-    }));
-    return (
-      <div data-testid="record-workbench">
-        {props.sidePanel as ReactNode}
-        {record && <span data-testid="active-record">{record.title}</span>}
-      </div>
-    );
-  }),
-}));
-
-vi.mock('@/components/summary/SavedSummaryList', () => ({
-  SavedSummaryList: ({ kind, onView, onAdd }: { kind: string; onView: (item: unknown) => void; onAdd: () => void }) => (
-    <div data-testid="saved-summary-list" data-kind={kind}>
-      <button
-        type="button"
-        onClick={() => onView({
-          id: 'summary-1', bookId: 'story-1', bookTitle: '测试故事', kind: 'volume',
-          title: '第一卷', floorStart: 0, floorEnd: 1, content: '正文', createdAt: 1, updatedAt: 1,
-        })}
-      >
-        查看现有
-      </button>
-      <button type="button" onClick={onAdd}>新增总结</button>
-    </div>
-  ),
-}));
-
-vi.mock('@/components/summary/SummaryGallery', () => ({
-  SummaryGallery: ({ kind }: { kind: string }) => <div data-testid="summary-gallery" data-kind={kind}>展示页内容</div>,
-}));
-
-vi.mock('@/components/summary/MiniSummaryPanel', () => ({
-  MiniSummaryPanel: () => <div data-testid="mini-summary">小总结内容</div>,
-}));
-
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SummaryWorkspace } from '@/components/organize/SummaryWorkspace';
+import { StoryRecordsView } from '@/components/character/StoryRecordsView';
+import { CaptureRecordDialog } from '@/components/summary/CaptureRecordDialog';
+import { SummaryGallery } from '@/components/summary/SummaryGallery';
+import { SavedSummaryList } from '@/components/summary/SavedSummaryList';
+import { createMemFs } from '@/lib/vault/fs';
+import { createVault } from '@/lib/vault/vault-backend';
+import { setActiveVault } from '@/lib/vault/active';
+import { buildStoryFromSession } from '@/lib/archive-db';
+import { summaryToObsidian } from '@/lib/obsidian-export';
+import type { ArchiveStory } from '@/types/archive';
+import type { SummaryItem, SummaryKind } from '@/types/summary';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const story = {
-  id: 'story-1',
-  title: '测试故事',
-  session: { messages: [{ id: 'm1', role: 'assistant', content: '内容' }] },
-  markers: [],
-  favorites: [],
-  meta: { modelsUsed: [], playTimeMs: null },
-  createdAt: 1,
-  updatedAt: 1,
-} as unknown as ArchiveStory;
+let root: Root | undefined;
 
-let container: HTMLDivElement;
-let root: Root;
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = undefined;
+  document.body.innerHTML = '';
+  setActiveVault(null);
+  vi.restoreAllMocks();
+});
 
-const activateTab = (button: HTMLButtonElement | undefined) => {
-  act(() => button?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+const button = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
+const activateTab = async (label: string) => {
+  const tab = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(label));
+  expect(tab, label).toBeDefined();
+  await act(async () => {
+    tab!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    tab!.click();
+  });
 };
 
+async function fill(label: string, value: string) {
+  const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${label}"]`)!;
+  expect(el, label).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  });
+}
+
+async function setup() {
+  const fs = createMemFs();
+  const vault = createVault(fs);
+  setActiveVault(vault);
+  const story = buildStoryFromSession({
+    id: 's',
+    title: '故事',
+    createdAt: 1,
+    character: { name: 'c' },
+    user: { name: 'u' },
+    messages: Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: `正文${i}` })),
+  });
+  await vault.repo('archiveStories').put(story);
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  Element.prototype.scrollIntoView = vi.fn();
+  return { fs, vault, story, host };
+}
+
 function ControlledWorkspace({
+  story,
   initialKind = 'volume',
   onKindChange = () => {},
 }: {
+  story: ArchiveStory;
   initialKind?: SummaryKind | 'mini';
   onKindChange?: (kind: SummaryKind | 'mini') => void;
 }) {
@@ -93,135 +89,144 @@ function ControlledWorkspace({
   );
 }
 
-beforeEach(() => {
-  workbenchBehavior.unsaved = false;
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-});
-
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
-
-describe('总结工作台单屏交互', () => {
-  it('查看已生成总结后用详情替换列表，并提供返回列表', () => {
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <SummaryWorkspace
-            story={story}
-            currentBranchId={null}
-            kind="volume"
-            onKindChange={() => {}}
-          />
-        </MemoryRouter>,
-      );
+describe('SummaryWorkspace real persistence & record ordering', () => {
+  it.each(['volume', 'diary'] as const)('real %s workspace edits volume, guards metadata-only changes, and persists other category', async (kind) => {
+    const { fs, vault, story } = await setup();
+    await act(async () => root!.render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <SummaryWorkspace story={story} currentBranchId={null} kind={kind} onKindChange={() => {}} />
+      </MemoryRouter>,
+    ));
+    const add = document.querySelector<HTMLButtonElement>('[aria-label="手动添加总结"]')!;
+    expect(add.textContent).toContain('手动添加');
+    await act(async () => add.click());
+    await fill('记录卷号', '2');
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="生成的总结将显示在这里，可自由编辑。"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '手动正文');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await act(async () => button('保存').click());
+    let saved = (await vault.repo<SummaryItem>('summaries').list())[0];
+    expect(saved.volumeNumber).toBe(2);
 
-    const viewButton = [...container.querySelectorAll('button')].find((button) => button.textContent === '查看现有');
-    act(() => viewButton?.click());
+    await fill('记录卷号', '3');
+    await act(async () => button('返回已生成总结').click());
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    await act(async () => button('继续编辑').click());
 
-    expect(container.querySelector('[data-testid="active-record"]')?.textContent).toBe('第一卷');
-    expect([...container.querySelectorAll('button')].some((button) => button.textContent?.includes('返回已生成总结'))).toBe(true);
-    expect([...container.querySelectorAll('button')].some((button) => button.textContent === '查看现有')).toBe(false);
+    await fill('记录卷数类型', 'other');
+    await act(async () => button('返回已生成总结').click());
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    await act(async () => button('继续编辑').click());
+    await act(async () => button('保存').click());
+
+    saved = (await vault.repo<SummaryItem>('summaries').list())[0];
+    expect(saved).toMatchObject({ volumeCategory: 'other', content: '手动正文' });
+    expect(saved.volumeNumber).toBeUndefined();
+    const reopened = await createVault(fs).repo<SummaryItem>('summaries').get(saved.id);
+    expect(reopened).toMatchObject({ volumeCategory: 'other', content: '手动正文' });
+    expect(summaryToObsidian(reopened!)).toContain('volumeCategory: other');
+
+    await act(async () => button('返回已生成总结').click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[title="查看或编辑"]')!.click());
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="记录卷数类型"]')!.value).toBe('other');
   });
 
-  it('整理页外壳自己吃满高度并夹住溢出，滚动交给各视图内部', () => {
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ControlledWorkspace />
-        </MemoryRouter>,
-      );
-    });
+  it.each(['volume', 'diary'] as const)('saved, gallery and character %s lists share stable volume order with other last', async (kind) => {
+    const { vault, story, host } = await setup();
+    for (const [id, volumeNumber, floorStart, volumeCategory] of [
+      ['other', undefined, 0, 'other'],
+      ['two', 2, 0, undefined],
+      ['old', undefined, 8, undefined],
+      ['one', 1, 0, undefined],
+    ] as const) {
+      await vault.repo<SummaryItem>('summaries').put({
+        id, title: id, bookId: story.id, bookTitle: story.title, kind,
+        content: '正文', volumeNumber, volumeCategory, floorStart, floorEnd: 9, createdAt: 1, updatedAt: id === 'two' ? 999 : 1,
+      });
+    }
+    for (const component of [
+      <SavedSummaryList currentBookId={story.id} refreshKey={0} kind={kind} onAdd={() => {}} onView={() => {}} onRegenerate={() => {}} />,
+      <SummaryGallery currentBookId={story.id} refreshKey={0} kind={kind} />,
+    ]) {
+      await act(async () => root!.render(component));
+      const titles = [...host.querySelectorAll('span[title]')].map((element) => element.getAttribute('title'));
+      expect(titles).toEqual(['one', 'two', 'old', 'other']);
+    }
 
-    // jsdom 没有排版引擎，只能断言外壳的声明；展示页正文的滚动区见 organize-panels.test.tsx
-    const shell = container.querySelector<HTMLElement>('[data-summary-workspace]');
+    await act(async () => root!.render(<StoryRecordsView stories={[story]} kind={kind} onGoGenerate={() => {}} />));
+    expect(host.textContent!.indexOf('one')).toBeLessThan(host.textContent!.indexOf('two'));
+  });
+
+  it('character capture permits a partial range and defaults a pasted record to all floors', async () => {
+    const { vault, story } = await setup();
+    await act(async () => root!.render(
+      <CaptureRecordDialog storyId={story.id} branchId={null} initialContent="记录正文" onClose={() => {}} onSaved={() => {}} />,
+    ));
+    await fill('覆盖起始楼', '2');
+    await fill('覆盖结束楼', '4');
+    await act(async () => button('保存并继续添加').click());
+    expect((await vault.repo<SummaryItem>('summaries').list())[0]).toMatchObject({ floorStart: 2, floorEnd: 4, rangeDetached: false });
+  });
+});
+
+describe('SummaryWorkspace real primary/secondary tab navigation & empty states', () => {
+  it('clamps shell overflow, switches between 生成工作台 and 展示页 empty state, and switches secondary kinds independently', async () => {
+    const { story, host } = await setup();
+    const onKindChange = vi.fn();
+    await act(async () => root!.render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <ControlledWorkspace story={story} onKindChange={onKindChange} />
+      </MemoryRouter>,
+    ));
+
+    const shell = host.querySelector<HTMLElement>('[data-summary-workspace]');
     expect(shell).not.toBeNull();
     expect(shell!.classList.contains('h-full')).toBe(true);
     expect(shell!.classList.contains('min-h-0')).toBe(true);
     expect(shell!.classList.contains('overflow-hidden')).toBe(true);
-  });
+    expect(host.querySelector('[aria-label="手动添加总结"]')).not.toBeNull();
 
-  it('一级页面默认停在生成工作台，切到展示页再切回来还能拿到列表', () => {
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ControlledWorkspace />
-        </MemoryRouter>,
-      );
-    });
+    await activateTab('展示页');
+    expect(host.querySelector('[aria-label="手动添加总结"]')).toBeNull();
+    expect(host.textContent).toMatch(/还没有|暂无/);
 
-    expect(container.querySelector('[data-testid="record-workbench"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="saved-summary-list"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="summary-gallery"]')).toBeNull();
-
-    activateTab([...container.querySelectorAll('button')].find((button) => button.textContent?.includes('展示页')));
-    expect(container.querySelector('[data-testid="record-workbench"]')).toBeNull();
-
-    activateTab([...container.querySelectorAll('button')].find((button) => button.textContent?.includes('生成工作台')));
-    expect(container.querySelector('[data-testid="record-workbench"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="summary-gallery"]')).toBeNull();
-  });
-
-  it('一级页面与二级总结类型独立切换，展示页不会被送回生成工作台', () => {
-    const onKindChange = vi.fn();
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ControlledWorkspace onKindChange={onKindChange} />
-        </MemoryRouter>,
-      );
-    });
-
-    const galleryButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.includes('展示页'));
-    activateTab(galleryButton);
-    expect(container.querySelector('[data-testid="summary-gallery"]')).not.toBeNull();
-
-    const diaryButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.includes('角色日记'));
-    activateTab(diaryButton);
-    expect(container.querySelector('[data-testid="summary-gallery"]')?.getAttribute('data-kind')).toBe('diary');
-    expect(container.textContent).not.toContain('查看现有');
+    await activateTab('角色日记');
     expect(onKindChange).toHaveBeenCalledWith('diary');
+    expect(host.querySelector('[aria-label="手动添加总结"]')).toBeNull();
+
+    await activateTab('生成工作台');
+    expect(host.querySelector('[aria-label="手动添加总结"]')).not.toBeNull();
+
+    await activateTab('小总结');
+    expect(onKindChange).toHaveBeenCalledWith('mini');
+    expect(host.textContent).toContain('提取正则');
   });
 
-  it('小总结是首行二级类型，不再藏在右侧列表筛选里', () => {
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ControlledWorkspace />
-        </MemoryRouter>,
-      );
-    });
-    const miniButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.includes('小总结'));
-    activateTab(miniButton);
-    expect(container.querySelector('[data-testid="mini-summary"]')).not.toBeNull();
-  });
-
-  it('切换类型前确认放弃未保存草稿，取消时保留当前类型', () => {
+  it('guards unsaved manual draft when switching summary kind on real workbench', async () => {
+    const { story } = await setup();
     const onKindChange = vi.fn();
-    workbenchBehavior.unsaved = true;
-    act(() => {
-      root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ControlledWorkspace onKindChange={onKindChange} />
-        </MemoryRouter>,
-      );
+    await act(async () => root!.render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <ControlledWorkspace story={story} onKindChange={onKindChange} />
+      </MemoryRouter>,
+    ));
+
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="手动添加总结"]')!.click());
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="生成的总结将显示在这里，可自由编辑。"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '未保存草稿');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
-    const diaryButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.includes('角色日记'));
-    activateTab(diaryButton);
-
+    await activateTab('角色日记');
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
     expect(onKindChange).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-testid="saved-summary-list"]')?.getAttribute('data-kind')).toBe('volume');
 
-    const discard = [...document.querySelectorAll('button')].find((button) => button.textContent?.includes('放弃草稿并切换'));
-    act(() => discard?.click());
+    const discard = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('放弃草稿并切换'))!;
+    await act(async () => discard.click());
     expect(onKindChange).toHaveBeenCalledWith('diary');
-    expect(container.querySelector('[data-testid="saved-summary-list"]')?.getAttribute('data-kind')).toBe('diary');
   });
-
 });
