@@ -6,7 +6,7 @@ import { readingPackSource } from './reading-pack-source';
 
 export type {
   DataSource, DataSink, DataSourceKind, ImportAction, ImportPlan, ImportPlanRow,
-  ImportResult, ImportSink,
+  ImportResult, ImportSink, SummaryWriteCondition, SummaryWriteOutcome,
 } from './types';
 export { readingPackSource } from './reading-pack-source';
 export type { ReadingPackInput } from './reading-pack-source';

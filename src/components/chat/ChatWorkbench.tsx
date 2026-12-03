@@ -30,6 +30,7 @@ import { useViewport } from '@/hooks/use-viewport';
 import { cn } from '@/lib/utils';
 import type { ChatSession, ExportSettings, ChapterMarker, ChatMessage, RegexRule } from '@/types/chat';
 import { useToast } from '@/hooks/use-toast';
+import { useChatUndoScope } from '@/hooks/use-chat-undo-scope';
 import { ToastAction } from '@/components/ui/toast';
 
 export interface ChatWorkbenchHandle {
@@ -90,6 +91,12 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
 ) {
   useI18n();
   const { toast } = useToast();
+  const showUndoToast = useChatUndoScope({
+    storyId: recordContext?.storyId,
+    branchId: recordContext?.branchId,
+    sessionId: session.id,
+    readerMode,
+  });
   const [capture, setCapture] = useState<{ messageId: string; content: string } | null>(null);
   const { isCompact, isMobile } = useViewport();
   const sessionRef = useRef(session);
@@ -277,17 +284,17 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
       prevMessage.name !== synced.name ||
       prevMessage.role !== synced.role;
     if (!changed) return;
-    toast({
+    showUndoToast(scopeUndo => toast({
       title: tr("已修改该楼"),
       action: (
-        <ToastAction altText={tr("撤销修改")} onClick={() => {
+        <ToastAction altText={tr("撤销修改")} onClick={scopeUndo(() => {
           mutateSession((cur) => ({
             ...cur,
             messages: cur.messages.map((m) => (m.id === prevMessage.id ? prevMessage : m)),
           }));
-        }}>{tr("撤销")}</ToastAction>
+        })}>{tr("撤销")}</ToastAction>
       ),
-    });
+    }));
   };
 
   const setMessageHidden = useCallback((messageId: string, messageIndex: number, hidden: boolean) => {
@@ -331,11 +338,11 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
     mutateMarkers((prev) => prev.filter((m) => m.messageId !== delId));
     mutateFavorites((prev) => prev.filter((id) => id !== delId));
 
-    toast({
+    showUndoToast(scopeUndo => toast({
       title: tr("已删除该楼"),
       description: delMarkers.length > 0 ? tr("连同其章节标记一并删除") : undefined,
       action: (
-        <ToastAction altText={tr("撤销删除")} onClick={() => {
+        <ToastAction altText={tr("撤销删除")} onClick={scopeUndo(() => {
           mutateSession((c) => {
             if (c.messages.some((m) => m.id === delId)) return c;
             const msgs = [...c.messages];
@@ -348,9 +355,9 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
           if (wasFavorite) {
             mutateFavorites((prev) => (prev.includes(delId) ? prev : [...prev, delId]));
           }
-        }}>{tr("撤销")}</ToastAction>
+        })}>{tr("撤销")}</ToastAction>
       ),
-    });
+    }));
   };
 
   const [readerSwipeOverrides, setReaderSwipeOverrides] = useState<Record<string, number>>({});
@@ -456,18 +463,18 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
     const delMarkers = markersRef.current.filter((m) => m.messageId === delId);
     if (delMarkers.length === 0) return;
     mutateMarkers((prev) => prev.filter((m) => m.messageId !== delId));
-    toast({
+    showUndoToast(scopeUndo => toast({
       title: tr("已删除章节标记"),
       action: (
-        <ToastAction altText={tr("撤销删除")} onClick={() => {
+        <ToastAction altText={tr("撤销删除")} onClick={scopeUndo(() => {
           mutateMarkers((prev) =>
             prev.some((m) => m.messageId === delId)
               ? prev
               : [...prev, ...delMarkers].sort((a, b) => a.messageIndex - b.messageIndex),
           );
-        }}>{tr("撤销")}</ToastAction>
+        })}>{tr("撤销")}</ToastAction>
       ),
-    });
+    }));
   };
 
   const handleApplyRegexToOriginal = () => {
@@ -493,16 +500,16 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
     }
     mutateSession((c) => ({ ...c, messages: nextMessages }));
     handleGlobalSettingsChange({ ...settings, regexRules: prevRules.map((r) => (r.disabled ? r : { ...r, disabled: true })) });
-    toast({
+    showUndoToast(scopeUndo => toast({
       title: tr("已将正则结果写入 {{v0}} 个楼层的原文", { v0: changed }),
       description: tr("用过的规则已自动停用；持久化与导出均使用新文本"),
       action: (
-        <ToastAction altText={tr("撤销应用")} onClick={() => {
+        <ToastAction altText={tr("撤销应用")} onClick={scopeUndo(() => {
           mutateSession((c) => ({ ...c, messages: prevMessages }));
           handleGlobalSettingsChange({ ...settings, regexRules: prevRules });
-        }}>{tr("撤销")}</ToastAction>
+        })}>{tr("撤销")}</ToastAction>
       ),
-    });
+    }));
   };
 
   const selectedMarker = selectedMessage

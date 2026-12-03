@@ -1526,6 +1526,7 @@ fn text_export_label(extension: &str) -> Result<&'static str, String> {
         "json" => Ok("JSON 文件"),
         "jsonl" => Ok("SillyTavern 聊天文件"),
         "ste-play" => Ok("STE 完整故事包"),
+        "ste-world" => Ok("STE 世界包"),
         "md" => Ok("Markdown 文件"),
         _ => Err("不支持的导出文件格式".to_string()),
     }
@@ -2367,7 +2368,7 @@ mod tests {
 
     #[test]
     fn export_formats_are_explicitly_allowlisted() {
-        for extension in ["json", "jsonl", "ste-play", "md"] {
+        for extension in ["json", "jsonl", "ste-play", "ste-world", "md"] {
             assert!(text_export_label(extension).is_ok());
         }
         for extension in ["exe", "../json", "PNG", ""] {

@@ -22,9 +22,9 @@ import {
 import { READING_PACK_EXT } from '@/types/reading-pack';
 import { RUNTIME_LABEL } from '@/lib/runtime';
 import {
-  getAllArchiveStories, getAllCharacters, getCharacter, getArchiveStory, saveArchiveStory, saveCharacter,
+  getAllArchiveStories, getAllCharacters, importArchiveCharacter, importArchiveStory,
 } from '@/lib/archive-db';
-import { getAllSummaries, saveSummary } from '@/lib/summary-db';
+import { getAllSummaries, saveSummary, saveSummaryIfCurrent } from '@/lib/summary-db';
 import { parseReadingPackFile } from '@/lib/reading-pack/reading-pack-worker-client';
 import { isReadingPackError, ReadingPackError } from '@/lib/reading-pack/import';
 import { getActiveVault } from '@/lib/vault/active';
@@ -161,7 +161,7 @@ export function ReadingPackImportDialog({
     if (!input || !plan || !request || request.writing) return;
     request.writing = true;
     const isCurrent = () => requestRef.current?.id === request.id && !request.controller.signal.aborted;
-    const guard = <T,>(operation: () => Promise<T>): Promise<T> => {
+    const guard = <T,>(operation: () => T): T => {
       if (!isCurrent() || getActiveVault() !== request.vault) {
         throw new ReadingPackError('cancelled', tr("已取消导入阅读包"));
       }
@@ -170,11 +170,10 @@ export function ReadingPackImportDialog({
     setBusy(true);
     try {
       const result = await readingPackSource.apply(input, plan, {
-        getCharacter: id => guard(() => getCharacter(id)),
-        saveCharacter: item => guard(() => saveCharacter(item)),
-        saveStory: item => guard(() => saveArchiveStory(item)),
+        importCharacter: (id, prepare) => guard(() => importArchiveCharacter(id, local => guard(() => prepare(local)))),
+        importStory: (id, prepare) => guard(() => importArchiveStory(id, local => guard(() => prepare(local)))),
         saveSummary: item => guard(() => saveSummary(item)),
-        getStory: id => guard(() => getArchiveStory(id)),
+        saveSummaryIfCurrent: (item, condition) => guard(() => saveSummaryIfCurrent(item, condition)),
       });
       if (!isCurrent()) return;
       const { characters, stories, summaries } = result.written;

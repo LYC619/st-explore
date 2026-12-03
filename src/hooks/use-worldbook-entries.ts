@@ -5,11 +5,13 @@ import type { WorldBook, WorldBookEntry } from '@/types/worldbook';
 import { availableWorldbookIdentity, changeWorldbookUid } from '@/lib/worldbook-uid';
 import type { ToastActionElement } from '@/components/ui/toast';
 import type { useToast } from '@/hooks/use-toast';
+import { useWorldbookOperationScope, type WorldbookOperationScope } from '@/hooks/use-worldbook-operation-scope';
 
 type SetWorldbook = React.Dispatch<React.SetStateAction<WorldBook | null>>;
 type Toast = ReturnType<typeof useToast>['toast'];
 
 interface UseWorldbookEntriesOptions {
+  operationScope?: WorldbookOperationScope;
   worldbook: WorldBook | null;
   setWorldbook: SetWorldbook;
   selectedUid: string | null;
@@ -35,9 +37,10 @@ export interface WorldbookEntryActions {
 
 /** 单条目与整书级别的条目增删改，全部走 setWorldbook 的函数式更新，不依赖挂载期快照 */
 export function useWorldbookEntries({
-  worldbook, setWorldbook, selectedUid, selectEntry, clearSelectedEntry,
+  operationScope, worldbook, setWorldbook, selectedUid, selectEntry, clearSelectedEntry,
   switchToEditTab, toast, renderUndoAction,
 }: UseWorldbookEntriesOptions): WorldbookEntryActions {
+  const scope = useWorldbookOperationScope(operationScope);
   const updateEntry = useCallback((key: string, updated: WorldBookEntry) => {
     if (!worldbook?.entries[key]) return;
     try { changeWorldbookUid(worldbook, key, updated.uid); }
@@ -71,29 +74,33 @@ export function useWorldbookEntries({
   }, [worldbook, setWorldbook, selectEntry]);
 
   const deleteEntry = useCallback((key: string) => {
-    let removed: WorldBookEntry | undefined;
+    if (!scope.isCurrent()) return;
+    const removed = worldbook?.entries[key];
+    if (!removed) return;
     setWorldbook((prev) => {
-      if (!prev) return prev;
-      removed = prev.entries[key];
+      if (!scope.isCurrent() || !prev?.entries[key]) return prev;
       const { [key]: _dropped, ...rest } = prev.entries;
       return { ...prev, entries: rest };
     });
     if (selectedUid === key) clearSelectedEntry();
     if (removed) {
       const restore = removed;
-      toast({
+      let consumed = false;
+      scope.trackUndoToast(toast({
         title: tr("已删除条目"),
         description: restore.comment || tr("条目 {{v0}}", { v0: restore.uid }),
         action: renderUndoAction(() => {
+          if (!scope.isCurrent() || consumed) return;
+          consumed = true;
           setWorldbook((prev) => {
-            if (!prev) return prev;
+            if (!scope.isCurrent() || !prev) return prev;
             const identity = availableWorldbookIdentity(prev, restore.uid, key);
             return { ...prev, entries: { ...prev.entries, [identity.key]: { ...restore, uid: identity.uid } } };
           });
         }),
-      });
+      }));
     }
-  }, [selectedUid, clearSelectedEntry, setWorldbook, toast, renderUndoAction]);
+  }, [worldbook, selectedUid, clearSelectedEntry, setWorldbook, toast, renderUndoAction, scope]);
 
   const appendWorldbook = useCallback((wb: WorldBook) => {
     setWorldbook((prev) => {

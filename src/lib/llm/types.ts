@@ -1,8 +1,37 @@
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini';
 
+export interface ToolDefinition {
+    type: 'function';
+    function: {
+        name: string;
+        description?: string;
+        parameters?: Record<string, unknown>;
+    };
+}
+
+export type ToolChoiceOption =
+    | 'auto'
+    | 'none'
+    | 'required'
+    | 'any'
+    | { type: 'function'; function: { name: string } };
+
+export interface ToolCallMessageItem {
+    id: string;
+    type?: 'function';
+    function: {
+        name: string;
+        arguments: string;
+    };
+}
+
 export interface ChatCompletionMessage {
-    role: 'system' | 'user' | 'assistant';
+    role: 'system' | 'user' | 'assistant' | 'tool';
     content: string;
+    name?: string;
+    tool_call_id?: string;
+    tool_calls?: ToolCallMessageItem[];
+    geminiParts?: Record<string, unknown>[];
 }
 export interface SamplingParams {
     temperature?: number;

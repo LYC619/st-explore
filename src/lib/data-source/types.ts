@@ -18,6 +18,7 @@
  */
 import type { ArchiveCharacter, ArchiveStory } from '@/types/archive';
 import type { SummaryItem } from '@/types/summary';
+import type { ImportCondition } from './import-condition';
 
 export type DataSourceKind = 'reading-pack' | 'cloud-sync' | 'st-backup-zip';
 
@@ -57,15 +58,29 @@ export interface ImportResult {
   warnings: string[];
 }
 
+export type SummaryWriteOutcome = 'written' | 'deleted' | 'conflict';
+
+export type SummaryWriteCondition = ImportCondition;
+
 /** 写库副作用注入，测试里可换成内存实现 */
-export interface ImportSink {
-  /** 取接收端当前记录，覆盖时只提取本机所有字段 */
+interface SummaryImportSink {
+  /** 在摘要写入锁内原子核对存在性与版本；推荐由真实库通过 saveSummaryIfCurrent 提供 */
+  saveSummaryIfCurrent?(item: SummaryItem, condition: SummaryWriteCondition): Promise<SummaryWriteOutcome>;
+  /** 读取本地同 id 总结（未提供 saveSummaryIfCurrent 时的兼容读取入口） */
+  getSummary?(id: string): Promise<SummaryItem | undefined>;
+  saveSummary(item: SummaryItem): Promise<void>;
+}
+
+export interface ImportSink extends SummaryImportSink {
   getCharacter(id: string): Promise<ArchiveCharacter | undefined>;
   saveCharacter(item: ArchiveCharacter): Promise<void>;
-  saveStory(item: ArchiveStory): Promise<void>;
-  saveSummary(item: SummaryItem): Promise<void>;
-  /** 取本地同 id 故事，用来继承阅读进度 */
   getStory(id: string): Promise<ArchiveStory | undefined>;
+  saveStory(item: ArchiveStory): Promise<void>;
+}
+
+export interface QueuedImportSink extends SummaryImportSink {
+  importCharacter(id: string, prepare: (local?: ArchiveCharacter) => ArchiveCharacter | undefined): Promise<void>;
+  importStory(id: string, prepare: (local?: ArchiveStory) => ArchiveStory | undefined): Promise<void>;
 }
 
 /**
@@ -83,7 +98,7 @@ export interface DataSource<TInput = unknown> {
   /** 只读：算出计划，不写库 */
   inspect(input: TInput): Promise<ImportPlan>;
   /** 按计划写库。plan 必须来自同一次 inspect（同一份 input）。 */
-  apply(input: TInput, plan: ImportPlan, sink: ImportSink): Promise<ImportResult>;
+  apply(input: TInput, plan: ImportPlan, sink: ImportSink | QueuedImportSink): Promise<ImportResult>;
 }
 
 /**

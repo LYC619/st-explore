@@ -87,6 +87,7 @@ export function WritebackSection({ story, onStoryUpdate, lockedByRoleplay = fals
       const vaultFs = await resolveVaultFs();
       let abs: AbsIO;
       let reloadedInCompanion = false;
+      let companionRefreshFailed = false;
 
       if (isCloud) {
         const locator = parseCloudSourcePath(story.sourcePath);
@@ -105,7 +106,12 @@ export function WritebackSection({ story, onStoryUpdate, lockedByRoleplay = fals
             return st.open && st.connectionId === connection.id && st.generating;
           },
           onAfterWrite: async (avatar, chatFile) => {
-            reloadedInCompanion = await reloadCloudCompanionIfOpen(connection.id, { avatar, chatFile });
+            try {
+              reloadedInCompanion = await reloadCloudCompanionIfOpen(connection.id, { avatar, chatFile });
+            } catch (error) {
+              companionRefreshFailed = true;
+              throw error;
+            }
           },
         });
       } else {
@@ -121,7 +127,7 @@ export function WritebackSection({ story, onStoryUpdate, lockedByRoleplay = fals
             backedUp
               ? tr("原文件已备份到库内 .ste/，可从写回历史恢复")
               : tr("源文件当时不存在，已直接写出（无备份）"),
-            isCloud
+            isCloud && !companionRefreshFailed
               ? (reloadedInCompanion
                 ? tr("实机窗口已实时刷新当前对话，可直接发消息测试")
                 : tr("若实机窗口或浏览器正打开这篇对话且留有未发草稿，发送或刷新后即可看到最新内容"))

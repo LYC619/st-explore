@@ -160,7 +160,7 @@ export function StoryTreeWorkspace({ story, currentBranchId, initialTarget, onJu
             key={currentTree.id}
             tree={currentTree}
             session={getBranchLine(story, currentTree.branchId ?? null)?.session ?? null}
-            onChanged={() => { void reload(currentTree.id); }}
+            onChanged={() => { void reload(); }}
             onJumpToFloor={onJumpToFloor ? (floor) => onJumpToFloor(floor, currentTree.branchId ?? null) : undefined}
             renderHeader={({ title, onTitleChange }) => (
               <Card data-story-tree-selector>

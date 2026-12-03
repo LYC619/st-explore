@@ -23,7 +23,7 @@ function setup(initial: WorldBook) {
     book = value!;
     actions = useWorldbookEntries({ worldbook: value, setWorldbook: setValue, selectedUid: null,
       selectEntry: vi.fn(), clearSelectedEntry: vi.fn(), switchToEditTab: vi.fn(),
-      toast: vi.fn(), renderUndoAction: callback => { undo = callback; return <ToastAction altText="撤销">撤销</ToastAction>; } });
+      toast: vi.fn(() => ({ id: 'synthetic-toast', dismiss: vi.fn(), update: vi.fn() })), renderUndoAction: callback => { undo = callback; return <ToastAction altText="撤销">撤销</ToastAction>; } });
     return null;
   }
   root = createRoot(container);

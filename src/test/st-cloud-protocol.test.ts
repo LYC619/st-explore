@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAllCharacters, getAllArchiveStories } from '@/lib/archive-db';
 import { embedCharaInPng } from '@/lib/png-writer';
 import { bytesToBase64 } from '@/lib/utils';
@@ -377,6 +377,19 @@ describe('st-cloud 连接管理、原版协议直连与增量追更/推回', () 
     const backupFile = outcome.story.writebacks![0].backupFile!;
     await restoreBackup(vaultFs, confirmedIO, outcome.story, backupFile);
     expect(server.getSavedChat()).toContain('你看，这行卢恩字母会发光！');
+
+    const push = vi.spyOn(client, 'pushChatJsonl');
+    const closedWindow = createCloudWritebackIO(client, { characterName: '赫敏', localKnownFloors: 2, allowOverwriteRemoteAhead: true,
+      onAfterWrite: async () => { throw new Error('window closed'); } });
+    const pushed = await performWriteback(vaultFs, closedWindow, editedStory);
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(pushed.warning).toContain('刷新失败');
+    expect(await vaultFs.readText(pushed.story.writebacks![0].backupFile!)).toContain('卢恩字母');
+    const recovered = await restoreBackup(vaultFs, closedWindow, pushed.story, pushed.story.writebacks![0].backupFile!);
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(recovered.warning).toContain('刷新失败');
+    expect(await vaultFs.readText(recovered.protection!.backupFile!)).toContain('精修后的第二楼台词');
+    expect(server.getSavedChat()).toContain('卢恩字母');
 
     // 角色人设、世界书与预设推回
     await client.pushCharacterCard('赫敏.png', chars[0].card);

@@ -35,6 +35,7 @@ import { useWorldbookSession, useRestoredWbSession, loadWorldbookRecovery, world
 import { useEntryFilters } from '@/hooks/use-entry-filters';
 import { useBatchSelection } from '@/hooks/use-batch-selection';
 import { useWorldbookEntries } from '@/hooks/use-worldbook-entries';
+import { useWorldbookOperationScope } from '@/hooks/use-worldbook-operation-scope';
 import { ToastAction } from '@/components/ui/toast';
 import { readWorldBookUpload, type WorldBookUpload } from '@/lib/worldbook-file-import';
 import { useAssetIdentityNavigation } from '@/hooks/use-asset-identity-navigation';
@@ -57,6 +58,8 @@ export default function WorldBookPage() {
   useI18n();
   const isMobile = useIsMobile();
   const { toast } = useToast();
+  const operationScope = useWorldbookOperationScope();
+  const { invalidate: invalidateOperations } = operationScope;
   // 角色上下文（角色页关联资产区「处理」进来）：保存走写时复制（定稿第七章）
   const [cowCharacterId, setCowCharacterId] = useState<string | undefined>();
   const [cowCharacterName, setCowCharacterName] = useState('');
@@ -190,6 +193,7 @@ export default function WorldBookPage() {
       };
     },
     accept: (target, identity) => {
+      invalidateOperations();
       pendingCreate.current = null;
       partialSaveRef.current = null;
       const base = target.item ?? target.sessionBase;
@@ -241,13 +245,13 @@ export default function WorldBookPage() {
   }, []);
 
   const entryActions = useWorldbookEntries({
-    worldbook, setWorldbook, selectedUid, selectEntry, clearSelectedEntry,
+    operationScope, worldbook, setWorldbook, selectedUid, selectEntry, clearSelectedEntry,
     switchToEditTab: useCallback(() => setActiveTab('edit'), []),
     toast, renderUndoAction: undoAction,
   });
 
   const batch = useBatchSelection({
-    filteredEntries, worldbook, setWorldbook, selectedUid, clearSelectedEntry,
+    operationScope, filteredEntries, worldbook, setWorldbook, selectedUid, clearSelectedEntry,
     toast, renderUndoAction: undoAction,
   });
 
@@ -265,6 +269,7 @@ export default function WorldBookPage() {
     };
     const completion = new Promise<boolean>(resolve => { createCompletion.current = resolve; });
     acceptLocalAsset(id, () => {
+      invalidateOperations();
       pendingCreate.current = item;
       saveTargetRef.current = null;
       partialSaveRef.current = null;
@@ -278,7 +283,7 @@ export default function WorldBookPage() {
       setActiveTab('edit');
     });
     return completion;
-  }, [setWorldbook, acceptLocalAsset, cowCharacterId]);
+  }, [setWorldbook, acceptLocalAsset, cowCharacterId, invalidateOperations]);
 
   const filenameRef = useRef(filename);
   filenameRef.current = filename;
@@ -342,6 +347,7 @@ export default function WorldBookPage() {
       filenameRef.current = result.title;
       setFilename(current => current === draft.filename ? result.title : current);
       setSavedFilename(result.title);
+      // A COW save continues this edit on the character's copy; it is not a book replacement.
       if (result.targetId !== currentItemId && ownsLocation()) acceptLocalAsset(result.targetId, () => setCurrentItemId(result.targetId));
       else setCurrentItemId(result.targetId);
       markWorldbookClean(snapshot);
@@ -458,8 +464,11 @@ export default function WorldBookPage() {
   const restoreSource = async () => {
     try {
       await autosave.flush();
+      if (!operationScope.isCurrent()) return;
       const source = sourceBook && await getWorldBook(sourceBook.id);
+      if (!operationScope.isCurrent()) return;
       if (!source) throw new Error(tr("来源世界书已不存在"));
+      invalidateOperations();
       setWorldbook(structuredClone(source.worldbook));
     } catch (error) { toast({ title: tr("恢复失败"), description: String(error), variant: 'destructive' }); }
   };
@@ -510,6 +519,7 @@ export default function WorldBookPage() {
   }, [batch, toast, captureCurrent]);
 
   const doLoadStaged = useCallback((item: WorldBookItem) => {
+    invalidateOperations();
     partialSaveRef.current = null;
     saveTargetRef.current = item;
     recoveryKeyRef.current = worldbookRecoveryKey(item.id, cowCharacterId);
@@ -525,7 +535,7 @@ export default function WorldBookPage() {
       setConfirmLoadItem(null);
     });
     toast({ title: tr("已加载"), description: tr("已加载「{{v0}}」", { v0: item.title }) });
-  }, [hydrateWorldbook, toast, acceptLocalAsset, cowCharacterId]);
+  }, [hydrateWorldbook, toast, acceptLocalAsset, cowCharacterId, invalidateOperations]);
 
   const handleLoadStaged = useCallback((item: WorldBookItem) => {
     if (isDirty) setConfirmLoadItem(item);
@@ -556,21 +566,24 @@ export default function WorldBookPage() {
       const items = await getAllWorldBooks();
       if (!isCurrent()) return;
       setSavedItems(items);
-      if (currentItemId === target.id) setCurrentItemId(null);
+      if (currentItemId === target.id) {
+        invalidateOperations();
+        setCurrentItemId(null);
+      }
     }, {
       onSuccess: () => { if (isCurrent()) toast({ title: tr("已删除世界书「{{v0}}」", { v0: target.title }) }); },
       onFailure: () => { if (isCurrent()) toast({ title: tr("删除世界书失败"), variant: 'destructive' }); },
     });
     if (deleted && isCurrent()) setDeleteTarget(null);
     return deleted;
-  }, [currentItemId, deleteTarget, toast, captureCurrent]);
+  }, [currentItemId, deleteTarget, toast, captureCurrent, invalidateOperations]);
 
   return (
     <AppLayout>
       <WorldBookSaveBoundary dirty={isDirty} saving={autosave.status === 'saving'} currentId={saveTargetRef.current?.id ?? currentItemId}
         flush={autosave.flush} onError={(error) => toast({ title: tr("尚未保存，已留在当前页"), description: String(error), variant: 'destructive' })} />
       <div className="bg-background flex h-full min-h-0 flex-col overflow-hidden">
-        {recoverableDraft && <div role="status" className="flex items-center gap-2 border-b px-4 py-2 text-sm">{tr("发现上次保存失败的草稿；库内内容已载入。")}<button className="underline" onClick={() => { setWorldbook(recoverableDraft.worldbook); setRecoverableDraft(null); }}>{tr("恢复草稿并重试保存")}</button>
+        {recoverableDraft && <div role="status" className="flex items-center gap-2 border-b px-4 py-2 text-sm">{tr("发现上次保存失败的草稿；库内内容已载入。")}<button className="underline" onClick={() => { invalidateOperations(); setWorldbook(recoverableDraft.worldbook); setRecoverableDraft(null); }}>{tr("恢复草稿并重试保存")}</button>
           <button className="underline" onClick={() => { if (recoveryKeyRef.current) localStorage.removeItem(recoveryKeyRef.current); setRecoverableDraft(null); }}>{tr("放弃这份草稿")}</button>
         </div>}
         <WorldBookHeader

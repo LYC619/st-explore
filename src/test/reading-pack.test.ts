@@ -19,7 +19,7 @@ import { READING_PACK_FORMAT } from '@/types/reading-pack';
 import type { ArchiveCharacter, ArchiveStory, StoryBranch } from '@/types/archive';
 import type { SummaryItem } from '@/types/summary';
 import { readingPackSource, type ImportSink } from '@/lib/data-source';
-import { getCharacter, getArchiveStory, saveCharacter, saveArchiveStory } from '@/lib/archive-db';
+import { getCharacter, getArchiveStory, saveCharacter, saveArchiveStory, importArchiveCharacter, importArchiveStory, updateArchiveStory, updateCharacter } from '@/lib/archive-db';
 import { saveSummary } from '@/lib/summary-db';
 import { closeDB, openDB } from '@/lib/idb';
 import { createMemFs } from '@/lib/vault/fs';
@@ -466,6 +466,28 @@ describe('reading pack apply uses current records', () => {
 describe('reading pack persistence roundtrip', () => {
   beforeEach(() => { closeDB(); vi.stubGlobal('indexedDB', new IDBFactory()); });
   afterEach(() => { setActiveVault(null); closeDB(); vi.unstubAllGlobals(); });
+
+  it('checks the preview version after queued character and story edits have committed', async () => {
+    setActiveVault(createVault(createMemFs()));
+    const localCharacter = character({ updatedAt: 10 }), localStory = story({ updatedAt: 10 });
+    await saveCharacter(localCharacter);
+    await saveArchiveStory(localStory);
+    const input = { origin: 'test', existing: { characters: [localCharacter], stories: [localStory], summaries: [] },
+      parsed: parseReadingPackBytes(pack({ characters: [character({ updatedAt: 30 })], stories: [story({ updatedAt: 30 })], summaries: [] }).bytes) };
+    const plan = await readingPackSource.inspect(input);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const editCharacter = updateCharacter(localCharacter.id, async () => { await gate; return { name: 'local edit', updatedAt: 20 }; });
+    const editStory = updateArchiveStory(localStory.id, async () => { await gate; return { title: 'local edit', updatedAt: 20 }; });
+    const importing = readingPackSource.apply(input, plan, { importCharacter: importArchiveCharacter, importStory: importArchiveStory, saveSummary });
+    release();
+    await Promise.all([editCharacter, editStory]);
+    const result = await importing;
+    expect(result.skipped).toBe(2);
+    expect(result.warnings).toHaveLength(2);
+    expect(await getCharacter(localCharacter.id)).toMatchObject({ name: 'local edit', updatedAt: 20 });
+    expect(await getArchiveStory(localStory.id)).toMatchObject({ title: 'local edit', updatedAt: 20 });
+  });
 
   it.each(['vault', 'idb'] as const)('preserves receiver fields after reopening %s', async (backend) => {
     const fs = createMemFs();

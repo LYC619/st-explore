@@ -4,7 +4,14 @@ import { isTauri } from '@/lib/runtime';
 import { postProcessPrompt } from './prompt-post-processing';
 import { reportDiagnostic } from '@/lib/diagnostics';
 import { detectProviderProtocol, resolveProviderAdapter } from '@/lib/llm/providers';
-import type { ChatCompletionMessage, SamplingParams, StructuredOutputSchema } from '@/lib/llm/types';
+import type {
+  ChatCompletionMessage,
+  SamplingParams,
+  StructuredOutputSchema,
+  ToolCallMessageItem,
+  ToolChoiceOption,
+  ToolDefinition,
+} from '@/lib/llm/types';
 
 const COMPLETION_FIELDS = new Set([
   'messages', 'temperature', 'top_p', 'frequency_penalty', 'presence_penalty',
@@ -33,13 +40,79 @@ export function customHeaders(value: unknown): Record<string, string> {
   return result;
 }
 
+function toToolCalls(raw: unknown): ToolCallMessageItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const calls: ToolCallMessageItem[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const fn = record.function && typeof record.function === 'object' && !Array.isArray(record.function)
+      ? record.function as Record<string, unknown>
+      : null;
+    if (!fn || typeof fn.name !== 'string' || !fn.name) continue;
+    const id = typeof record.id === 'string' && record.id ? record.id : `call_${i + 1}`;
+    const args = typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {});
+    calls.push({ id, type: 'function', function: { name: fn.name, arguments: args } });
+  }
+  return calls.length ? calls : undefined;
+}
+
+function toToolDefinitions(raw: unknown): ToolDefinition[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const tools: ToolDefinition[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const fn = record.function && typeof record.function === 'object' && !Array.isArray(record.function)
+      ? record.function as Record<string, unknown>
+      : null;
+    if (record.type !== 'function' || !fn || typeof fn.name !== 'string' || !fn.name) continue;
+    tools.push({
+      type: 'function',
+      function: {
+        name: fn.name,
+        ...(typeof fn.description === 'string' ? { description: fn.description } : {}),
+        ...(fn.parameters && typeof fn.parameters === 'object' && !Array.isArray(fn.parameters)
+          ? { parameters: fn.parameters as Record<string, unknown> }
+          : {}),
+      },
+    });
+  }
+  return tools.length ? tools : undefined;
+}
+
+function toToolChoice(raw: unknown): ToolChoiceOption | undefined {
+  if (raw === 'auto' || raw === 'none' || raw === 'required' || raw === 'any') return raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    const fn = record.function && typeof record.function === 'object' && !Array.isArray(record.function)
+      ? record.function as Record<string, unknown>
+      : null;
+    if (record.type === 'function' && fn && typeof fn.name === 'string' && fn.name) {
+      return { type: 'function', function: { name: fn.name } };
+    }
+  }
+  return undefined;
+}
+
 function toChatMessages(messages: unknown[]): ChatCompletionMessage[] {
   return messages.map(item => {
     const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
     const rawRole = record.role;
-    const role: ChatCompletionMessage['role'] = rawRole === 'system' || rawRole === 'assistant' ? rawRole : 'user';
+    const role: ChatCompletionMessage['role'] = rawRole === 'system' || rawRole === 'assistant' || rawRole === 'tool'
+      ? rawRole
+      : 'user';
     const content = typeof record.content === 'string' ? record.content : '';
-    return { role, content };
+    const msg: ChatCompletionMessage = { role, content };
+    if (typeof record.name === 'string' && record.name) msg.name = record.name;
+    if (role === 'tool' && typeof record.tool_call_id === 'string') msg.tool_call_id = record.tool_call_id;
+    if (role === 'assistant') {
+      const toolCalls = toToolCalls(record.tool_calls);
+      if (toolCalls) msg.tool_calls = toolCalls;
+      if (toolCalls && Array.isArray(record.geminiParts)) msg.geminiParts = record.geminiParts;
+    }
+    return msg;
   });
 }
 
@@ -82,12 +155,18 @@ export function prepareCompletion(profile: APIConfig, request: Record<string, un
         schema: schemaInput.value as Record<string, unknown>,
       }
       : undefined;
+    const tools = toToolDefinitions(request.tools);
+    const toolChoice = toToolChoice(request.tool_choice);
+    const parallelToolCalls = typeof request.parallel_tool_calls === 'boolean' ? request.parallel_tool_calls : undefined;
     const native = adapter.buildRequest({
       config: profile,
       messages: toChatMessages(processedMessages),
       params,
       stream: request.stream === true,
       responseSchema,
+      tools,
+      toolChoice,
+      parallelToolCalls,
     });
     const body: Record<string, unknown> = { ...native.body };
     if (include != null) {

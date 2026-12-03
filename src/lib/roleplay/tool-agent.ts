@@ -3,6 +3,7 @@ import { encode } from 'gpt-tokenizer/encoding/o200k_base';
 import type { APIConfig } from '@/components/ai-tools/api-profiles';
 import type { ChatSession } from '@/types/chat';
 import { sendCompletion } from './provider';
+import { resolveProviderAdapter } from '@/lib/llm/providers';
 import type { MemoryChange } from './memory';
 import { isRuntimePath } from './paths';
 import { waitForAbort } from './abort';
@@ -189,10 +190,12 @@ async function runToolLoop(options: ToolAgentOptions): Promise<ToolAgentResult> 
     return output;
   }
 
+  const adapter = resolveProviderAdapter(profile);
+  const seenCallIds = new Set<string>();
   for (let round = 0; round < rounds; round++) {
     signal?.throwIfAborted();
     // Keep tool call/result pairs intact; collapse old observations when the working window fills.
-    while (tokens(JSON.stringify({ messages, tools })).length > 8000) {
+    while (tokens(JSON.stringify({ messages: messages.map(({ geminiParts: _parts, ...message }) => message), tools })).length > 8000) {
       const old = messages.findIndex((message, index) => index > 1 && message.role === 'tool' && String(message.content).length > 350);
       if (old < 0) throw new Error('工具 Agent 工作上下文超过预算，请缩短近期单条消息');
       messages[old].content = String(messages[old].content).slice(0, 220) + '…（旧观察已缩短，可重新读取；已取得的 handle 仍有效）';
@@ -201,22 +204,31 @@ async function runToolLoop(options: ToolAgentOptions): Promise<ToolAgentResult> 
       parallel_tool_calls: false, tool_choice: round === rounds - 1 ? { type: 'function', function: { name: finalTool.function.name } } : 'auto' }, signal), signal);
     if (!response.ok) throw new Error(`工具模型请求失败（${response.status}）`);
     const payload = object(await waitForAbort(response.json(), signal));
-    if (payload.usage) usage.push(payload.usage);
-    const choice = object(Array.isArray(payload.choices) ? payload.choices[0] : null);
-    const message = object(choice.message);
-    const calls = message.tool_calls;
-    if (!Array.isArray(calls) || !calls.length) throw new Error('工具模型没有调用工具；请选择支持工具调用的连接，或切换无 Agent 模式');
+    const parsed = adapter.parseJsonResponse(payload);
+    if (parsed.rawUsage) usage.push(parsed.rawUsage);
+    else if (payload.usage) usage.push(payload.usage);
+    if (parsed.blocked) throw new Error('工具模型拒绝了本次请求；请检查内容或更换工具模型');
+    if (parsed.error) throw new Error('工具模型返回了异常响应，请重试或检查工具模型连接');
+    const calls = parsed.toolCalls;
+    if (!calls || !calls.length) throw new Error('工具模型没有调用工具；请选择支持工具调用的连接，或切换无 Agent 模式');
     if (count + calls.length > 12) throw new Error('工具 Agent 超过调用次数上限');
-    messages.push({ ...message, role: 'assistant' });
-    for (const raw of calls) {
+    const normalizedCalls = calls.map((call, index) => {
+      let id = call.id || `round_${round + 1}_call_${index + 1}`;
+      if (seenCallIds.has(id)) id = `round_${round + 1}_call_${index + 1}_${seenCallIds.size + 1}`;
+      seenCallIds.add(id);
+      return { id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } };
+    });
+    messages.push({ role: 'assistant', content: parsed.assistantText ?? null, tool_calls: normalizedCalls,
+      ...(parsed.geminiParts ? { geminiParts: parsed.geminiParts } : {}) });
+    for (const call of normalizedCalls) {
       signal?.throwIfAborted();
-      const call = object(raw), fn = object(call.function), name = String(fn.name);
+      const name = call.function.name;
       count++; options.onTool?.(name);
       let observation: unknown;
       try {
-        const args = object(JSON.parse(String(fn.arguments)));
+        const args = object(JSON.parse(call.function.arguments));
         if (name === finalTool.function.name) {
-          if (calls.length !== 1) throw new Error('完成提交必须单独调用');
+          if (normalizedCalls.length !== 1) throw new Error('完成提交必须单独调用');
           signal?.throwIfAborted();
           return submit(args);
         }
@@ -224,7 +236,7 @@ async function runToolLoop(options: ToolAgentOptions): Promise<ToolAgentResult> 
         else if (name === 'read_source') observation = read(args);
         else throw new Error('未知或当前阶段不允许的工具');
       } catch (error) { observation = { error: error instanceof Error ? error.message : String(error) }; }
-      messages.push({ role: 'tool', tool_call_id: String(call.id), content: JSON.stringify(observation) });
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(observation) });
     }
   }
   throw new Error('工具 Agent 在预算内未完成资料提交，请重试或检查工具模型');

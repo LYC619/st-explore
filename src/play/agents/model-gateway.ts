@@ -1,5 +1,6 @@
 import { getAPIConfigForSelection, type APIConfig } from '@/components/ai-tools/api-profiles';
 import { prepareCompletion, sendPreparedCompletion, type PreparedCompletion } from '@/lib/roleplay/provider';
+import { resolveProviderAdapter } from '@/lib/llm/providers';
 import { tokenizeTavern } from '@/lib/roleplay/tokenizer';
 import { captureRequest } from '@/lib/roleplay/request-diagnostics';
 import { reserveBudget, settleBudget } from './budget';
@@ -23,7 +24,7 @@ export class WorldModelGateway {
     const maxOutput = before.settings.outputTokens ?? Math.max(input.maxOutput ?? 0, 2048);
     const messages = [{ role: 'system', content: input.system }, { role: 'user', content: JSON.stringify(input.context) }];
     const request = prepareCompletion(profile, { messages, max_tokens: maxOutput, temperature: input.purpose === 'plan' ? .6 : .7, stream: false });
-    const inputTokens = Number(tokenizeTavern(`/api/tokenizers/openai/count?model=${encodeURIComponent(profile.model)}`, request.body.messages).token_count);
+    const inputTokens = Number(tokenizeTavern(`/api/tokenizers/openai/count?model=${encodeURIComponent(profile.model)}`, messages).token_count);
     if (!Number.isFinite(inputTokens) || inputTokens > (input.purpose === 'plan' ? 2000 : 3000)) throw new Error('本次角色上下文超出输入上限，请缩短人设或停用部分记忆');
     const now = this.dependencies.now ?? Date.now, started = now(), id = crypto.randomUUID();
     await this.persist(reserveBudget(before, { id, purpose: input.purpose, actorId: input.actorId, tick: input.tick, contextRevision: typeof input.context.contextRevision === 'number' ? input.context.contextRevision : before.contextRevision,
@@ -39,11 +40,14 @@ export class WorldModelGateway {
       const response = await (this.dependencies.send ?? sendPreparedCompletion)(request, controller.signal);
       if (!response.ok) { await response.body?.cancel(); throw new Error(`模型服务返回 HTTP ${response.status}，本轮已暂停`); }
       const text = await limitedText(response, controller.signal);
-      let result: { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: unknown }; finish_reason?: string }[] };
+      let result: unknown;
       try { result = JSON.parse(text); } catch { throw new Error('模型响应不是有效 JSON，本轮已暂停'); }
-      if (typeof result.usage?.prompt_tokens === 'number' && typeof result.usage?.completion_tokens === 'number') usage = { input: result.usage.prompt_tokens, output: result.usage.completion_tokens };
-      if (result.choices?.[0]?.finish_reason === 'length') throw new Error('本次输出额度不足，模型已截断。可在“本次额度与记忆整理”调高单次输出上限后继续；本次未自动重试');
-      const content = result.choices?.[0]?.message?.content;
+      const parsed = resolveProviderAdapter(profile).parseJsonResponse(result);
+      if (parsed.usage) usage = parsed.usage;
+      if (parsed.error) throw new Error('模型返回了异常响应，本轮已暂停');
+      if (parsed.blocked) throw new Error('模型拒绝生成本次内容，本轮已暂停');
+      if (parsed.truncated) throw new Error('本次输出额度不足，模型已截断。可在“本次额度与记忆整理”调高单次输出上限后继续；本次未自动重试');
+      const content = parsed.text;
       if (typeof content !== 'string' || !content.trim()) throw new Error('模型没有返回正文，本轮已暂停');
       let value: unknown;
       try { value = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); } catch { throw new Error('模型没有遵循结构化输出，本轮已暂停；未自动重试'); }

@@ -265,17 +265,13 @@ export async function refreshCloudCompanionAssets(
   if (!current.open || current.connectionId !== connectionId || !current.ready || current.origin !== expectedOrigin) {
     return false;
   }
-  try {
-    const res = await invoke<{ refreshed?: boolean }>('cloud_tavern_command', {
-      connectionId,
-      action: 'refresh-assets',
-      payload: { kind },
-      timeoutMs: 8_000,
-    });
-    return Boolean(res?.refreshed);
-  } catch {
-    return false;
-  }
+  const res = await invoke<{ refreshed?: boolean }>('cloud_tavern_command', {
+    connectionId,
+    action: 'refresh-assets',
+    payload: { kind },
+    timeoutMs: 8_000,
+  });
+  return Boolean(res?.refreshed);
 }
 
 export async function openTargetInCloudCompanion(

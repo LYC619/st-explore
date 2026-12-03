@@ -20,6 +20,10 @@ import * as cloudRuntime from '@/lib/st-cloud/runtime';
 import * as appRuntime from '@/lib/runtime';
 import { STUpdateHint } from '@/components/workspace/STUpdateHint';
 import { WritebackSection } from '@/components/workspace/WritebackSection';
+import { CloudCharacterActions, CloudBoundAssetPushButton } from '@/components/tools/CloudAssetActions';
+import { parsePreset } from '@/lib/preset-parser';
+import * as toastHook from '@/hooks/use-toast';
+import * as cloudConnections from '@/lib/st-cloud/connections';
 import type { ArchiveStory } from '@/types/archive';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,8 +46,15 @@ describe('云酒馆胶囊桥接与故事页追更/推回真实交互', () => {
   let container: HTMLDivElement;
   let root: Root;
   let remoteChatLines: string[];
+  let pushPaths: string[];
+  let rejectPush: boolean;
+  const toast = vi.fn<typeof toastHook.toast>();
 
   beforeEach(async () => {
+    pushPaths = [];
+    rejectPush = false;
+    toast.mockClear();
+    vi.spyOn(toastHook, 'useToast').mockReturnValue({ toast, toasts: [], dismiss: vi.fn() });
     resetCloudConnectionsMemoryForTest();
     setActiveVault(createVault(createMemFs()));
     container = document.createElement('div');
@@ -65,6 +76,10 @@ describe('云酒馆胶囊桥接与故事页追更/推回真实交互', () => {
     const fakeTransport: STCloudTransport = {
       mode: 'companion-window',
       async request(req: STCloudRawRequest): Promise<STCloudRawResponse> {
+        if (['/api/characters/merge-attributes', '/api/worldinfo/edit', '/api/presets/save'].includes(req.path)) {
+          pushPaths.push(req.path);
+          return { status: rejectPush ? 500 : 200, headers: {}, data: {} };
+        }
         if (req.path === '/api/settings/get') {
           return {
             status: 200,
@@ -138,7 +153,55 @@ describe('云酒馆胶囊桥接与故事页追更/推回真实交互', () => {
     await act(async () => { root.unmount(); });
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     setActiveVault(null);
+  });
+
+  it.each(['character', 'worldbook', 'preset'] as const)('%s push succeeds even if companion refresh rejects', async kind => {
+    vi.mocked(cloudRuntime.reloadCloudCompanionIfOpen).mockRejectedValue(new Error('window closed'));
+    const { connection } = await cloudRuntime.resolveCloudClient('conn_ui');
+    vi.spyOn(cloudConnections, 'getCloudConnectionById').mockResolvedValue(connection);
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'cloud_tavern_status') return { open: true, connectionId: 'conn_ui', origin: 'https://tavern.example.com' };
+      if (typeof args === 'object' && args && 'action' in args && args.action === 'status') return { ready: true };
+      throw new Error('window closed');
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    if (kind === 'character') {
+      await handleCloudCapsuleAction({ connectionId: 'conn_ui', action: 'pull-current-chat', avatar: '菲伦.png', characterName: '菲伦', chatFile: '旅途日记' });
+      const character = (await getAllCharacters())[0];
+      await act(async () => root.render(<CloudCharacterActions character={character} />));
+    } else {
+      const sourcePath = `st-cloud://conn_ui/${kind === 'worldbook' ? 'worlds' : 'OpenAI Settings'}/synthetic.json`;
+      await act(async () => root.render(<CloudBoundAssetPushButton sourcePath={sourcePath} kind={kind}
+        worldbook={{ entries: {} }} preset={parsePreset({ prompts: [], prompt_order: [] })} fallbackName="synthetic" />));
+    }
+    const push = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('推回云端'))!;
+    await act(async () => push.click());
+    expect(pushPaths).toHaveLength(1);
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: expect.stringContaining('已推回'), description: expect.stringContaining('刷新失败') }));
+    expect(toast.mock.lastCall?.[0].variant).not.toBe('destructive');
+    expect(push).not.toBeDisabled();
+    if (kind !== 'character') expect(invoke).toHaveBeenCalledWith('cloud_tavern_command', expect.objectContaining({ action: 'refresh-assets' }), undefined);
+
+    rejectPush = true;
+    await act(async () => push.click());
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: expect.stringContaining('失败'), variant: 'destructive' }));
+  });
+
+  it('keeps chat backup history and shows only the refresh-failure guidance after a successful push', async () => {
+    await handleCloudCapsuleAction({ connectionId: 'conn_ui', action: 'pull-current-chat', avatar: '菲伦.png', characterName: '菲伦', chatFile: '旅途日记' });
+    let story = (await getAllArchiveStories())[0];
+    vi.mocked(cloudRuntime.reloadCloudCompanionIfOpen).mockRejectedValue(new Error('window closed'));
+    await act(async () => root.render(<WritebackSection story={story} onStoryUpdate={update => { story = update(story); }} />));
+    const button = (label: string) => Array.from(document.querySelectorAll('button')).find(item => item.textContent === label)!;
+    await act(async () => button('推回云端并实测').click());
+    await act(async () => button('确认写回').click());
+    expect(story.writebacks?.[0].backupFile).toBeTruthy();
+    const notification = toast.mock.lastCall?.[0];
+    expect(notification?.title).toBe('已推回云酒馆');
+    expect(notification?.description).toContain('刷新失败');
+    expect(notification?.description).not.toContain('若实机窗口');
   });
 
   it('胶囊动作可一键收录当前对话并在断网时将网页内存对话抢救入库', async () => {

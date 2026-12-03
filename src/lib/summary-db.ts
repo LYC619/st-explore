@@ -3,6 +3,7 @@ import { createRepo, getCurrentRepo, type RemoveOptions } from '@/lib/repo';
 import { KeyedSerialQueue } from '@/lib/keyed-serial-queue';
 import { withArchiveStoryLock } from '@/lib/archive-db';
 import { getVaultEpoch } from '@/lib/vault/active';
+import { importOutcome, type ImportCondition } from '@/lib/data-source/import-condition';
 
 // ---------- summaries ----------
 
@@ -14,6 +15,33 @@ export function withSummaryLock<T>(id: string, action: () => Promise<T>): Promis
 
 export async function getAllSummaries(): Promise<SummaryItem[]> {
   return summaryRepo.list();
+}
+
+export type ConditionalSummaryWriteOutcome = 'written' | 'deleted' | 'conflict';
+
+export type SummaryWriteCondition = ImportCondition;
+
+/**
+ * 在同一个 withSummaryLock 锁内按存在性与 updatedAt 条件写入总结（阅读包等导入专用）：
+ * - overwrite 时若本地已删除，返回 'deleted'，不重建已删记录；
+ * - 若本地已存在且 updatedAt 不早于导入版本，或 overwrite 时已晚于预览版本，返回 'conflict'，保留本地编辑。
+ */
+export async function saveSummaryIfCurrent(
+  item: SummaryItem,
+  condition: SummaryWriteCondition,
+): Promise<ConditionalSummaryWriteOutcome> {
+  const repo = getCurrentRepo<SummaryItem>('summaries'), epoch = getVaultEpoch();
+  const snapshot = structuredClone(item);
+  const write = () => withSummaryLock(item.id, async (): Promise<ConditionalSummaryWriteOutcome> => {
+    if (getVaultEpoch() !== epoch) throw new Error('文件库已切换，记录保存已停止');
+    const current = await repo.get(item.id);
+    const outcome = importOutcome(condition, snapshot.updatedAt, current?.updatedAt);
+    if (outcome !== 'written') return outcome;
+    if (current && current.bookId !== snapshot.bookId) throw new Error('记录已移动，请重新打开后编辑');
+    await repo.put(snapshot);
+    return 'written';
+  });
+  return item.bookId ? withArchiveStoryLock(item.bookId, write) : write();
 }
 
 export async function saveSummary(item: SummaryItem): Promise<void> {

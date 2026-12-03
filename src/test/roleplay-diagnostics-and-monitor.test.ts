@@ -139,6 +139,11 @@ describe('process log and request diagnostics', () => {
     for (const value of [body, { body }, { request: { postData: { text: JSON.stringify(body) }, headers: { Authorization: 'secret' } } }, { log: { entries: [{ request: { postData: { text: JSON.stringify(body) } } }] } }]) {
       expect(importRequest(JSON.stringify(value)).body).toEqual(body);
     }
+    const gemini = { contents: [{ role: 'user', parts: [{ text: 'fixture' }] }] };
+    const captured = captureRequest(gemini);
+    for (const exported of [gemini, captured, { request: { body: gemini } }, { log: { entries: [{ request: { postData: { text: JSON.stringify(gemini) } } }] } }]) {
+      expect(compareRequests(captured, importRequest(JSON.stringify(exported))).equal).toBe(true);
+    }
     expect(importRequest(JSON.stringify({ ...captureRequest(body), complete: false })).complete).toBe(false);
     expect(() => importRequest(JSON.stringify({ prompts: [] }))).toThrow('实际');
     expect(() => importRequest(JSON.stringify({ log: { entries: [body, body].map(v => ({ request: { postData: { text: JSON.stringify(v) } } })) } }))).toThrow('2');

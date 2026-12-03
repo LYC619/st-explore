@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   getArchiveStory: vi.fn(),
   getAllArchiveStories: vi.fn().mockResolvedValue([]),
   updateArchiveStory: vi.fn().mockResolvedValue(undefined),
-  toast: vi.fn(),
+  toast: vi.fn(() => ({ id: 'synthetic-toast', dismiss: vi.fn(), update: vi.fn() })),
   stubWorkbench: false,
   edit: undefined as undefined | ((next: ChatSession) => void),
 }));

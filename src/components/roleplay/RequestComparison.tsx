@@ -52,8 +52,9 @@ export function RequestComparison({ turns }: { turns: ChatProcess[] }) {
     if (!left || !right || counting) return;
     setCounting(true);
     try { const { tokenizeTavern } = await import('@/lib/roleplay/tokenizer');
-      const values = [left, right].map(snapshot => tokenizeTavern('/api/tokenizers/openai/count?model=' + encodeURIComponent(String(snapshot.body.model ?? '')), snapshot.body.messages));
+      const values = [left, right].map(snapshot => tokenizeTavern('/api/tokenizers/openai/count?model=' + encodeURIComponent(String(snapshot.body.model ?? '')), snapshot.body.messages ?? snapshot.body.contents));
       setCounts({ left, right, values });
+      setError('');
     } catch { setError(tr("当前快照无法估算 token")); } finally { setCounting(false); }
   }
   const turnLabel = (turn: ChatProcess) => `${new Date(turn.startedAt).toLocaleTimeString(getLocale())} · ${turn.floor === undefined ? turn.type : tr("第 {{v0}} 楼", { v0: turn.floor })} · ${turn.id.slice(0, 6)}`;

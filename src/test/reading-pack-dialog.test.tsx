@@ -3,9 +3,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImportPlan, ReadingPackInput } from '@/lib/data-source';
 import type { ParsedReadingPack } from '@/types/reading-pack';
+import type { QueuedImportSink } from '@/lib/data-source/types';
 
 const mocks = vi.hoisted(() => ({
   parse: vi.fn(), inspect: vi.fn(), apply: vi.fn(), toast: vi.fn(), save: vi.fn(),
+  importCharacter: vi.fn(), importStory: vi.fn(),
 }));
 vi.mock('@/lib/reading-pack/reading-pack-worker-client', () => ({ parseReadingPackFile: mocks.parse }));
 vi.mock('@/lib/data-source', () => ({ readingPackSource: { inspect: mocks.inspect, apply: mocks.apply } }));
@@ -13,8 +15,9 @@ vi.mock('@/lib/archive-db', () => ({
   getAllCharacters: async () => [], getAllArchiveStories: async () => [],
   getCharacter: async () => undefined, getArchiveStory: async () => undefined,
   saveCharacter: mocks.save, saveArchiveStory: mocks.save,
+  importArchiveCharacter: mocks.importCharacter, importArchiveStory: mocks.importStory,
 }));
-vi.mock('@/lib/summary-db', () => ({ getAllSummaries: async () => [], saveSummary: mocks.save }));
+vi.mock('@/lib/summary-db', () => ({ getAllSummaries: async () => [], saveSummary: mocks.save, saveSummaryIfCurrent: mocks.save }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 import { ReadingPackImportDialog } from '@/components/settings/ReadingPackImportDialog';
 
@@ -51,6 +54,8 @@ beforeEach(() => {
   mocks.parse.mockResolvedValue(parsed);
   mocks.inspect.mockImplementation(async (input: ReadingPackInput) => planFor(input.origin));
   mocks.apply.mockResolvedValue({ written: { characters: 1, stories: 0, summaries: 0 }, skipped: 0, warnings: [] });
+  mocks.importCharacter.mockImplementation(async (_id, prepare) => { prepare(undefined); });
+  mocks.importStory.mockImplementation(async (_id, prepare) => { prepare(undefined); });
   onOpenChange = vi.fn();
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -61,12 +66,21 @@ afterEach(() => { if (mounted) act(() => root.unmount()); host.remove(); });
 
 describe('reading pack dialog request ownership', () => {
   it('uses the same parsed input for inspect and apply, then releases the plan', async () => {
+    const prepare = vi.fn(() => undefined);
+    mocks.apply.mockImplementationOnce(async (_input, _plan, sink: QueuedImportSink) => {
+      await sink.importCharacter('character', prepare);
+      await sink.importStory('story', prepare);
+      return { written: { characters: 0, stories: 0, summaries: 0 }, skipped: 2, warnings: [] };
+    });
     await render();
     await select('valid.ste-reading');
     expect(mocks.inspect.mock.calls[0][0].parsed).toBe(parsed);
     const inspectedInput = mocks.inspect.mock.calls[0][0];
     await act(async () => button('确认导入')!.click());
     expect(mocks.apply.mock.calls[0][0]).toBe(inspectedInput);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(mocks.importCharacter).toHaveBeenCalledWith('character', expect.any(Function));
+    expect(mocks.importStory).toHaveBeenCalledWith('story', expect.any(Function));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await render(false);
     await render();

@@ -10,7 +10,7 @@ const object = (value: unknown): Record<string, unknown> | null => value && type
 /** Body only: no transport headers/URL. Limits refer to retained UTF-16 characters. */
 export function captureRequest(body: unknown, secrets: string[] = [], limit = 512_000, clock = Date.now): RequestSnapshot {
   const source = object(body);
-  if (!source || !Array.isArray(source.messages)) throw new Error('请求需要 messages 数组');
+  if (!source || (!Array.isArray(source.messages) && !Array.isArray(source.contents))) throw new Error('请求需要 messages 数组');
   let remaining = limit, nodes = 0, truncated = false, redacted = false;
   const seen = new WeakSet<object>();
   const scrub = (text: string) => {
@@ -50,11 +50,22 @@ export function captureRequest(body: unknown, secrets: string[] = [], limit = 51
     if (typeof item === 'function' || typeof item === 'symbol') { truncated = true; return '（不支持的值）'; }
     return item;
   }
-  // Messages first so an oversized custom parameter cannot displace the prompt.
-  const { messages, ...parameters } = source;
-  const safe = visit({ messages, ...parameters }, 0) as Record<string, unknown>;
-  return { body: safe, complete: !truncated, redacted, originalMessages: (messages as unknown[]).length, capturedAt: clock(),
+  // Messages/contents first so an oversized custom parameter cannot displace the prompt.
+  const primaryField = Array.isArray(source.messages) ? 'messages' : 'contents';
+  const primaryList = source[primaryField] as unknown[];
+  const { [primaryField]: primaryMessages, ...parameters } = source;
+  const safe = visit({ [primaryField]: primaryMessages, ...parameters }, 0) as Record<string, unknown>;
+  return { body: safe, complete: !truncated, redacted, originalMessages: primaryList.length, capturedAt: clock(),
     notes: [...(truncated ? [`超过 ${limit.toLocaleString()} 字符、12000 节点或 32 层限制，不能判断完整请求相同`] : []), ...(redacted ? ['已隐藏凭据；比较基于脱敏后的请求'] : [])] };
+}
+
+function isChatRequest(value: unknown): value is Record<string, unknown> {
+  const body = object(value);
+  if (Array.isArray(body?.messages)) return body.messages.every(message => typeof object(message)?.role === 'string');
+  return Array.isArray(body?.contents) && body.contents.every(content => {
+    const entry = object(content);
+    return Array.isArray(entry?.parts) && (entry.role === undefined || typeof entry.role === 'string');
+  });
 }
 
 export function importRequest(text: string, secrets: string[] = []): RequestSnapshot {
@@ -64,7 +75,7 @@ export function importRequest(text: string, secrets: string[] = []): RequestSnap
   const entries = object(data?.log)?.entries;
   if (Array.isArray(entries)) {
     const bodies = entries.flatMap(entry => { const request = object(object(entry)?.request); const text = object(request?.postData)?.text;
-      if (typeof text !== 'string') return []; try { const body = JSON.parse(text); return Array.isArray(body?.messages) ? [body] : []; } catch { return []; } });
+      if (typeof text !== 'string') return []; try { const body = JSON.parse(text); return isChatRequest(body) ? [body] : []; } catch { return []; } });
     if (bodies.length !== 1) throw new Error(`HAR 中找到 ${bodies.length} 个聊天请求，请只保留一个请求或复制其实际请求 JSON`);
     data = bodies[0];
   } else {
@@ -72,8 +83,8 @@ export function importRequest(text: string, secrets: string[] = []): RequestSnap
     const wrapped = data?.body ?? object(data?.request)?.body ?? object(object(data?.request)?.postData)?.text ?? object(data?.postData)?.text;
     if (wrapped !== undefined) { try { data = object(typeof wrapped === 'string' ? JSON.parse(wrapped) : wrapped); } catch { throw new Error('读取失败：请求文件中的正文（body）格式不完整，请重新导出或复制完整请求 JSON'); } }
   }
-  if (!Array.isArray(data?.messages) || data.messages.some(message => !object(message) || typeof object(message)?.role !== 'string')) {
-    throw new Error('请选择实际发出的对话请求 JSON（含 messages 与 role），不是预设文件');
+  if (!isChatRequest(data)) {
+    throw new Error('请选择实际发出的对话请求 JSON（含 messages 或 Gemini contents），不是预设文件');
   }
   const snapshot = captureRequest(data, secrets);
   // A previously truncated exported snapshot stays incomplete when imported.
@@ -81,8 +92,10 @@ export function importRequest(text: string, secrets: string[] = []): RequestSnap
   return snapshot;
 }
 export function compareRequests(left: RequestSnapshot, right: RequestSnapshot) {
-  const { messages: a, ...aParams } = left.body, { messages: b, ...bParams } = right.body;
-  const leftMessages = Array.isArray(a) ? a : [], rightMessages = Array.isArray(b) ? b : [];
+  const { messages: aMsg, contents: aCnt, ...aParams } = left.body;
+  const { messages: bMsg, contents: bCnt, ...bParams } = right.body;
+  const leftMessages = Array.isArray(aMsg) ? aMsg : Array.isArray(aCnt) ? aCnt : [];
+  const rightMessages = Array.isArray(bMsg) ? bMsg : Array.isArray(bCnt) ? bCnt : [];
   const messages = Array.from({ length: Math.max(leftMessages.length, rightMessages.length) }, (_, index) => ({
     index, before: leftMessages[index], after: rightMessages[index],
     changed: index >= leftMessages.length || index >= rightMessages.length || !equalJson(leftMessages[index], rightMessages[index]),

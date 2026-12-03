@@ -406,13 +406,17 @@ export function createCloudWritebackIO(
       return remoteJsonl;
     },
 
-    async writeText(sourcePath: string, content: string): Promise<void> {
+    async writeText(sourcePath: string, content: string) {
       const locator = parseCloudSourcePath(sourcePath);
       if (!locator || locator.kind !== 'chat' || !locator.avatar || !locator.chatFile) {
         throw new Error(tr("云酒馆聊天定位路径不完整，请重新绑定来源后再试"));
       }
       await client.pushChatJsonl(locator.avatar, guard.characterName, locator.chatFile, content);
-      await guard.onAfterWrite?.(locator.avatar, locator.chatFile);
+      try {
+        await guard.onAfterWrite?.(locator.avatar, locator.chatFile);
+      } catch {
+        return { warning: tr("云酒馆已保存，实机窗口刷新失败。请在窗口里重新打开这篇对话。") };
+      }
     },
   };
 }

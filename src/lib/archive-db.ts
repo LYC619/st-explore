@@ -41,6 +41,28 @@ const archiveMetaRepo = createRepo<ArchiveMetaRecord>('archiveMeta');
 const characterWrites = new KeyedSerialQueue();
 const storyWrites = new KeyedSerialQueue();
 
+type PrepareImport<T> = (current: T | undefined) => T | undefined;
+
+function importEntry<T extends ArchiveCharacter | ArchiveStory>(
+  queue: KeyedSerialQueue, repo: Repo<T>, id: string, prepare: PrepareImport<T>,
+): Promise<void> {
+  const epoch = getVaultEpoch();
+  return queue.enqueue(id, async () => {
+    const current = await repo.get(id);
+    if (epoch !== getVaultEpoch()) throw new Error('文件库已切换，导入已停止');
+    const next = prepare(current);
+    if (next) await repo.put(next);
+  });
+}
+
+export function importArchiveCharacter(id: string, prepare: PrepareImport<ArchiveCharacter>) {
+  return importEntry(characterWrites, getCurrentRepo<ArchiveCharacter>('characters'), id, prepare);
+}
+
+export function importArchiveStory(id: string, prepare: PrepareImport<ArchiveStory>) {
+  return importEntry(storyWrites, getCurrentRepo<ArchiveStory>('archiveStories'), id, prepare);
+}
+
 export async function getAllCharacters(): Promise<ArchiveCharacter[]> {
   return characterRepo.list();
 }

@@ -54,7 +54,14 @@ export function TreeWorkbench({ tree, session, onChanged, onJumpToFloor, renderH
   const fullRowView = viewMode === 'mindmap' || viewMode === 'timeline';
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestRef = useRef({ nodes: tree.nodes, title: tree.title, dirty: false });
+  const latestRef = useRef({
+    nodes: tree.nodes,
+    title: tree.title,
+    dirty: false,
+    revision: 0,
+    inFlightRevision: 0,
+    savedRevision: 0,
+  });
 
   const undoStack = useRef<StoryNode[][]>([]);
   const redoStack = useRef<StoryNode[][]>([]);
@@ -71,17 +78,42 @@ export function TreeWorkbench({ tree, session, onChanged, onJumpToFloor, renderH
     nodes: nextNodes,
     updatedAt: Date.now(),
   }), [tree]);
+  const buildItemRef = useRef(buildItem);
+  buildItemRef.current = buildItem;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
 
   const scheduleSave = useCallback((nextNodes: StoryNode[], nextTitle: string) => {
-    latestRef.current = { nodes: nextNodes, title: nextTitle, dirty: true };
+    const revision = latestRef.current.revision + 1;
+    latestRef.current = {
+      ...latestRef.current,
+      nodes: nextNodes,
+      title: nextTitle,
+      dirty: true,
+      revision,
+    };
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(async () => {
+      saveTimer.current = null;
+      if (revision > latestRef.current.inFlightRevision) {
+        latestRef.current.inFlightRevision = revision;
+      }
       try {
-        await saveStoryTree(buildItem(nextNodes, nextTitle));
-        latestRef.current.dirty = false;
-        onChanged();
+        await saveStoryTree(buildItemRef.current(nextNodes, nextTitle));
+        if (revision > latestRef.current.savedRevision) {
+          latestRef.current.savedRevision = revision;
+        }
+        if (latestRef.current.revision === revision) {
+          latestRef.current.dirty = false;
+        }
+        onChangedRef.current();
       } catch (error) {
-        latestRef.current.dirty = true;
+        if (latestRef.current.inFlightRevision === revision) {
+          latestRef.current.inFlightRevision = latestRef.current.savedRevision;
+        }
+        if (latestRef.current.savedRevision < latestRef.current.revision) {
+          latestRef.current.dirty = true;
+        }
         toast({
           title: tr("故事树自动保存未成功"),
           description: error instanceof Error ? error.message : tr("请检查文件库目录是否可写，稍后继续编辑会自动重试"),
@@ -89,15 +121,30 @@ export function TreeWorkbench({ tree, session, onChanged, onJumpToFloor, renderH
         });
       }
     }, 600);
-  }, [buildItem, onChanged]);
+  }, []);
 
   useEffect(() => () => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    const { nodes: n, title: t, dirty } = latestRef.current;
-    if (dirty) {
-      saveStoryTree(buildItem(n, t))
-        .then(onChanged)
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const { nodes: n, title: t, dirty, revision, savedRevision, inFlightRevision } = latestRef.current;
+    if ((dirty || savedRevision < revision) && inFlightRevision < revision) {
+      latestRef.current.inFlightRevision = revision;
+      saveStoryTree(buildItemRef.current(n, t))
+        .then(() => {
+          if (revision > latestRef.current.savedRevision) {
+            latestRef.current.savedRevision = revision;
+          }
+          if (latestRef.current.revision === revision) {
+            latestRef.current.dirty = false;
+          }
+          onChangedRef.current();
+        })
         .catch((error: unknown) => {
+          if (latestRef.current.inFlightRevision === revision) {
+            latestRef.current.inFlightRevision = latestRef.current.savedRevision;
+          }
           toast({
             title: tr("离开页面时故事树保存未成功"),
             description: error instanceof Error ? error.message : tr("请重新打开故事树检查最新改动"),
@@ -110,12 +157,12 @@ export function TreeWorkbench({ tree, session, onChanged, onJumpToFloor, renderH
 
   const applyNodes = (next: StoryNode[]) => {
     setNodes(next);
-    scheduleSave(next, treeTitle);
+    scheduleSave(next, latestRef.current.title);
   };
 
   const handleTitleChange = (v: string) => {
     setTreeTitle(v);
-    scheduleSave(nodes, v);
+    scheduleSave(latestRef.current.nodes, v);
   };
 
   const handleAddRoot = () => {

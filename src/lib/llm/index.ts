@@ -16,12 +16,17 @@ export type {
     ProviderRequestInput,
     ProviderHttpRequest,
     ParsedCompletionJson,
+    ParsedTokenUsage,
+    ParsedToolCall,
     ParsedStreamChunk,
     ProviderModelsRequest,
 } from './providers';
 export type {
     CallOptions,
     ChatCompletionMessage,
+    ToolDefinition,
+    ToolChoiceOption,
+    ToolCallMessageItem,
     SamplingParams,
     StructuredOutputSchema,
     ProviderProtocol,

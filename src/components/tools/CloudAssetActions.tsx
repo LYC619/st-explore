@@ -72,15 +72,21 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
       assertCompanionSafeForPush(connection, companion);
 
       await client.pushCharacterCard(locator.avatar, snapshot.card);
-      const reloaded = await reloadCloudCompanionIfOpen(connection.id, {
-        avatar: locator.avatar,
-        refreshCharacters: true,
-      });
+      let reloaded = false;
+      let warning: string | undefined;
+      try {
+        reloaded = await reloadCloudCompanionIfOpen(connection.id, {
+          avatar: locator.avatar,
+          refreshCharacters: true,
+        });
+      } catch {
+        warning = tr("角色卡已推回云端，实机窗口刷新失败。请在窗口里重新打开该角色，卡面图片保持云端原样。");
+      }
       toast({
         title: tr("已推回云酒馆「{{name}}」", { name: connection.name }),
-        description: reloaded
+        description: warning ?? (reloaded
           ? tr("已同步人设、开场白与内置设定并刷新实机窗口（卡面图片保持云端原样）。")
-          : tr("已同步人设、开场白与内置设定（卡面图片保持云端原样）；若网页已打开该角色，刷新即可看到最新内容。"),
+          : tr("已同步人设、开场白与内置设定（卡面图片保持云端原样）；若网页已打开该角色，刷新即可看到最新内容。")),
       });
     } catch (error) {
       if (isSTCloudException(error) && error.needsCompanionWindow) {
@@ -166,14 +172,20 @@ export function CloudBoundAssetPushButton({
         const targetName = locator.presetName || fallbackName;
         await client.pushPreset(targetName, preset);
       }
-      const refreshed = await refreshCloudCompanionAssets(connection.id, kind);
+      let refreshed = false;
+      let warning: string | undefined;
+      try {
+        refreshed = await refreshCloudCompanionAssets(connection.id, kind);
+      } catch {
+        warning = tr("最新内容已推回云端，实机窗口刷新失败。请在窗口里重新选择这份世界书或预设，或刷新页面。");
+      }
       toast({
         title: kind === 'worldbook'
           ? tr("世界书已推回云酒馆「{{name}}」", { name: connection.name })
           : tr("预设已推回云酒馆「{{name}}」", { name: connection.name }),
-        description: refreshed
+        description: warning ?? (refreshed
           ? tr("最新内容已同步并刷新云酒馆实机窗口，可直接发消息实测手感。")
-          : tr("最新内容已同步到云端；若实机窗口正打开对话，重选一次该资产或刷新页面即可生效。"),
+          : tr("最新内容已同步到云端；若实机窗口正打开对话，重选一次该资产或刷新页面即可生效。")),
       });
     } catch (error) {
       if (isSTCloudException(error) && error.needsCompanionWindow) {

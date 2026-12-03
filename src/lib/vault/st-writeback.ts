@@ -19,7 +19,7 @@ const RESTORE_SUFFIX = '-restore.jsonl';
 /** ST 侧（库外绝对路径）的读写注入点 */
 export interface AbsIO {
   readText(path: string): Promise<string>;
-  writeText(path: string, content: string): Promise<void>;
+  writeText(path: string, content: string): Promise<void | { warning: string }>;
 }
 
 /**
@@ -39,11 +39,33 @@ export function isMissingFileError(error: unknown): boolean {
     || /\bENOENT\b|no such file or directory/i.test(message);
 }
 
-/** 备份文件名：可按字典序排出时间序（本地时区） */
-export function backupFileName(at: number): string {
+const reservedBackupPaths = new Set<string>();
+
+/** 备份文件名：可按字典序排出时间序（本地时区，精确到毫秒并带固定宽度序号以防同毫秒碰撞） */
+export function backupFileName(at: number, seq = 0): string {
   const d = new Date(at);
   const p = (n: number, w = 2) => String(n).padStart(w, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jsonl`;
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}-${p(seq, 3)}.jsonl`;
+}
+
+async function allocateUniqueBackupPath(
+  vaultFs: VaultFs,
+  dir: string,
+  makeName: (seq: number) => string,
+): Promise<string> {
+  for (let seq = 0; ; seq++) {
+    const name = seq < 1000 ? makeName(seq) : makeName(999).replace(/((?:-restore)?\.jsonl)$/, `-${crypto.randomUUID()}$1`);
+    const candidate = `${dir}/${name}`;
+    if (reservedBackupPaths.has(candidate)) continue;
+    reservedBackupPaths.add(candidate);
+    try {
+      if (!(await vaultFs.stat(candidate)).exists) return candidate;
+    } catch (error) {
+      reservedBackupPaths.delete(candidate);
+      throw error;
+    }
+    reservedBackupPaths.delete(candidate);
+  }
 }
 
 /** 确认对话框的摘要文案 */
@@ -114,15 +136,19 @@ export async function performWriteback(
     }
   }
   if (currentST !== undefined) {
-    backupFile = `${dir}/${backupFileName(now)}`;
-    await vaultFs.writeText(backupFile, currentST);
+    backupFile = await allocateUniqueBackupPath(vaultFs, dir, (seq) => backupFileName(now, seq));
+    try {
+      await vaultFs.writeText(backupFile, currentST);
+    } finally {
+      reservedBackupPaths.delete(backupFile);
+    }
     try {
       pruned = await pruneBackups(vaultFs, dir);
     } catch (error) {
       warning = `备份已保存，但清理旧备份失败：${error instanceof Error ? error.message : String(error)}`;
     }
   }
-  await abs.writeText(story.sourcePath, serializeChatJsonl(story.session));
+  const write = await abs.writeText(story.sourcePath, serializeChatJsonl(story.session));
   const rec: WritebackRecord = {
     at: now,
     kind: 'write',
@@ -133,12 +159,12 @@ export async function performWriteback(
   return {
     story: { ...story, writebacks: history },
     backedUp: backupFile !== undefined,
-    warning,
+    warning: [warning, write?.warning].filter(Boolean).join('；') || undefined,
   };
 }
 
-export function restoreProtectionFileName(at: number): string {
-  return backupFileName(at).replace(/\.jsonl$/, RESTORE_SUFFIX);
+export function restoreProtectionFileName(at: number, seq = 0): string {
+  return backupFileName(at, seq).replace(/\.jsonl$/, RESTORE_SUFFIX);
 }
 
 /** 把一次恢复的结果落到故事上：保护备份进历史，被修剪掉的旧备份撤下恢复入口。 */
@@ -181,11 +207,15 @@ export async function restoreBackup(
   const dir = `${BACKUP_ROOT}/${story.id}`;
   let protection: WritebackRecord | undefined;
   if (currentST !== undefined) {
-    const protectionFile = `${dir}/${restoreProtectionFileName(now)}`;
-    await vaultFs.writeText(protectionFile, currentST);
+    const protectionFile = await allocateUniqueBackupPath(vaultFs, dir, (seq) => restoreProtectionFileName(now, seq));
+    try {
+      await vaultFs.writeText(protectionFile, currentST);
+    } finally {
+      reservedBackupPaths.delete(protectionFile);
+    }
     protection = { at: now, kind: 'restore', floors: parseJsonl(currentST).messages.length, backupFile: protectionFile };
   }
-  await abs.writeText(story.sourcePath, backup);
+  const write = await abs.writeText(story.sourcePath, backup);
   let warning: string | undefined;
   let prunedFiles: string[] = [];
   if (protection) {
@@ -195,5 +225,5 @@ export async function restoreBackup(
       warning = `已恢复，但清理旧备份失败：${error instanceof Error ? error.message : String(error)}`;
     }
   }
-  return { protection, prunedFiles, warning };
+  return { protection, prunedFiles, warning: [warning, write?.warning].filter(Boolean).join('；') || undefined };
 }
