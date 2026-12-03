@@ -206,8 +206,9 @@ describe('世界书未保存守卫与最近打开时间回退', () => {
 
     const rowText = (title: string) => Array.from(document.querySelectorAll('button'))
       .find((b) => b.textContent?.includes(title))?.textContent ?? '';
-    expect(rowText('带源时间')).toContain(new Date(sourceModifiedAt).toLocaleString());
-    expect(rowText('带源时间')).not.toContain(new Date(updatedAt).toLocaleString());
-    expect(rowText('无源时间')).toContain(new Date(updatedAt).toLocaleString());
+    // The app renders this Chinese session in zh-CN, independently of the host locale.
+    expect(rowText('带源时间')).toContain(new Date(sourceModifiedAt).toLocaleString('zh-CN'));
+    expect(rowText('带源时间')).not.toContain(new Date(updatedAt).toLocaleString('zh-CN'));
+    expect(rowText('无源时间')).toContain(new Date(updatedAt).toLocaleString('zh-CN'));
   });
 });
