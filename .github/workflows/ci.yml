@@ -19,6 +19,13 @@ jobs:
       - run: npm ci
       - name: Verify web
         run: npm run verify:web
+      - name: Preserve verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-verification-logs
+          path: .cache/verify/
+          include-hidden-files: true
       # Uses the built dist; does not run Gradle or produce an APK.
       - name: Capacitor sync (android)
         run: npx cap sync android
@@ -39,6 +46,13 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run headless Web E2E
         run: npx playwright test --config=playwright.production.config.ts
+      - name: Preserve browser failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-browser-failures
+          path: .cache/production-browser/
+          include-hidden-files: true
 
   rust:
     runs-on: windows-latest

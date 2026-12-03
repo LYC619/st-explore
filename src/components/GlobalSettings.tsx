@@ -37,7 +37,7 @@ import { BUILD_INFO, formatBuildInfo } from '@/lib/build-info';
 import { getEnvironmentInfo, openLogDirectory, type EnvironmentInfo } from '@/lib/diagnostics';
 import { isTauri } from '@/lib/runtime';
 
-export const APP_VERSION = 'v0.9.9';
+export const APP_VERSION = 'v0.9.10';
 
 interface StorageDetail {
   label: string;

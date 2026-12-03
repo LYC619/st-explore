@@ -1,6 +1,6 @@
 # ST Explorer
 
-[![version](https://img.shields.io/badge/version-v0.9.9-orange)](https://github.com/LYC619/st-explore/releases)
+[![version](https://img.shields.io/badge/version-v0.9.10-orange)](https://github.com/LYC619/st-explore/releases)
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 **A personal library for your SillyTavern characters and stories.** Collect cards, revisit conversations, organize lorebooks and presets, and continue a scene from the same workspace.
