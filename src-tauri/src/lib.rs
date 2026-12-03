@@ -2510,8 +2510,18 @@ mod tests {
             .map(|key| {
                 let root = root.clone();
                 std::thread::spawn(move || {
+                    // Verify write integrity, not shared-runner disk latency. A busy lock
+                    // is an explicit retryable result; the timeout contract is tested below.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                     for round in 0..40 {
-                        config_set_impl(&root, key, serde_json::json!(round)).unwrap();
+                        loop {
+                            match config_set_impl(&root, key, serde_json::json!(round)) {
+                                Ok(()) => break,
+                                Err(error) if error.starts_with("STE_CONFIG_LOCK_TIMEOUT:")
+                                    && std::time::Instant::now() < deadline => {}
+                                Err(error) => panic!("{key} round {round}: {error}"),
+                            }
+                        }
                     }
                 })
             })

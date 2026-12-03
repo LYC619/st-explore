@@ -1,7 +1,8 @@
 # ST Explorer 当前状态
 
 ## 2026-12-03 0.9.10 发布收尾
-- 用户已授权提交、合并 main、推送、发布与打包。版本同步到 0.9.10，正在执行完整发布检查；结果与产物见[发布记录](2026-12-03-release-0.9.10.md)。
+- 已提交、快进合入 main 并推送，正式发布 [0.9.10](https://github.com/LYC619/st-explore/releases/tag/v0.9.10)。标签 `d7e4dc89e897`，本机 Windows 双包与 GitHub Windows/Android 产物均已生成并核对哈希，见[发布记录](2026-12-03-release-0.9.10.md)。
+- 完整 verify 12/12、前端 2,143、Rust 70、浏览器旅程 82 与生产页面 14 通过；Rust 权限与可选助手样本各跳过 1 项。发布标签 CI 与构建全绿，桌面正式包和 Android 真机待体验。
 
 ## 2026-12-03 使用旅程审查修复
 - 四项修复及二次核查补修完成：共享弹窗触控间距、世界书首次保存保留批量与撤销、恢复内容清理旧状态、切库撤销隔离并收起过期提示。全量单测 2,143、浏览器 21 项通过；见[执行记录](2026-12-03-journey-fixes.md)。
@@ -23,9 +24,9 @@
 
 ## 分支、版本与交付
 
-- 当前分支：`feat/cloud-sillytavern-link`（基于 `main` `47dd6af` 切出）；0.9.10 正在收尾，检查通过后合并并推送，恢复时核对实际 HEAD/工作区。
+- 当前分支：`main`，已合入 `feat/cloud-sillytavern-link` 并推送；发布标签 `v0.9.10` 指向 `d7e4dc89e897`。main 另含发布工作流与测试准备修正，恢复时核对实际 HEAD/工作区。
 - 应用版本：`0.9.10`，Windows 与 Android 发布版本已同步；本次公开发布包含测试签名 Android APK。
-- 最新体验包：[云端酒馆直连与大库秒开双包](../../release/2026-11-28-cloud-st-fast-vault/使用与体验更新.md)，源码 `37185e99c56d`，`dirty: false`（安装版 `27,637,087` 字节，SHA256 `8e0bd214996d96aa3eef841b059df3cc16d933da4475d1d22e48c000bb9b2de9`；免安装版 `39,351,808` 字节，SHA256 `9dd6e0865f3ebb4f2949cd810f150b792966afcc861794053342cfdc4049ce43`），用户真机大库已确认可用，云端酒馆实机手感持续体验中。上一版 `main` 免安装包为 `2026-11-26-i18n-and-delivery`（`ba7b570b4e6f`）。
+- 最新体验包：[0.9.10 双包与使用说明](../../release/2026-12-03-v0-9-10/使用与体验更新.md)，源码 `d7e4dc89e897`，`dirty:false`；本机清单记录安装版/免安装版大小与哈希，`github/` 保留公开下载原件。11 月 28 日大库双包已获用户真机确认，历史包继续保留。
 - 本批含 NSIS 安装版与免安装版双包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
 
 ## 现行产品决定
@@ -58,7 +59,8 @@
 ## 记录索引
 
 - [云端酒馆直连与四路子代理全仓加固执行记录（feat/cloud-sillytavern-link）](2026-11-27-cloud-st-and-critical-review.md)
-- [国际化与公开产品交付执行记录（main 最新）](2026-11-26-international-release.md)
+- [0.9.10 正式发布、双包与 Android 交付记录](2026-12-03-release-0.9.10.md)
+- [国际化与公开产品交付执行记录](2026-11-26-international-release.md)
 - [体验减负与预设重整执行记录（refactor/ux-and-polish）](2026-11-22-ux-and-preset-overhaul.md)
 - [前序体验与文案打磨记录（refactor/ux-and-polish）](2026-11-22-ux-and-playability-overhaul.md)
 - [五阶段加固执行记录（main）](2026-11-21-five-stage-hardening.md)
@@ -66,6 +68,6 @@
 - [全面审查及未覆盖部分](../reviews/2026-11-10-full-review.md)
 - [执行前历史归档](history/2026-11-10-current-before-closeout.md)
 - [原生隔离规则](../guides/native-test-isolation.md)
-- [共享用户阅读档案](../../.user/05-进度与下一步.md)
+- [共享用户阅读档案](../../.user/03-当前进度与下一步.md)
 
 恢复时先核对实际分支、HEAD 和工作区。旧记录中的执行、推送或数据处理授权不自动延续。
