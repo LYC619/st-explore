@@ -59,8 +59,8 @@ async function start() {
   session.browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   console.log('CONNECTED synthetic WebView');
   session.page = session.browser.contexts()[0].pages()[0];
-  await session.page.waitForFunction(() => !!window.__TAURI__?.core);
-  session.invoke = (command, args) => session.page.evaluate(({ command, args }) => window.__TAURI__.core.invoke(command, args), { command, args });
+  await session.page.waitForFunction(() => !!window.__TAURI_INTERNALS__?.invoke);
+  session.invoke = (command, args) => session.page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
   const environment = await session.invoke('get_environment_info');
   for (const directory of [environment.nominalPath, environment.resolvedPath].filter(Boolean)) {
     assert.equal(path.basename(directory.replace(/\\/g, '/')), identifier);
@@ -74,7 +74,7 @@ async function start() {
 async function stop(session) {
   if (!session) return;
   if (session.child.exitCode === null) {
-    await session.page?.evaluate(() => window.__TAURI__.window.getCurrentWindow().close()).catch(() => {});
+    await session.page?.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })).catch(() => {});
     try { await until(() => session.child.exitCode !== null, 15000); }
     catch { session.child.kill(); }
     await session.closed;

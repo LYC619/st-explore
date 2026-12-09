@@ -46,7 +46,7 @@ async function check(name, action) {
   report.checks.push({ name, status: 'passed', seconds: (Date.now() - started) / 1000, ...detail });
   await save(); console.log(`PASS ${name}`);
 }
-const invoke = (command, args) => page.evaluate(({ command, args }) => window.__TAURI__.core.invoke(command, args), { command, args });
+const invoke = (command, args) => page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
 async function allocatePort() {
   const server = createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port; await new Promise(resolve => server.close(resolve)); return port;
@@ -65,7 +65,7 @@ async function start() {
   }, 120000);
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   page = browser.contexts()[0].pages()[0];
-  await page.waitForFunction(() => !!window.__TAURI__?.core);
+  await page.waitForFunction(() => !!window.__TAURI_INTERNALS__?.invoke);
   page.setDefaultTimeout(20000);
   const environment = await invoke('get_environment_info');
   assert.equal(path.basename(environment.nominalPath.replace(/\\/g, '/')), identifier);
@@ -86,7 +86,7 @@ async function start() {
 }
 async function stop() {
   if (!child || child.exitCode !== null) { await browser?.close().catch(() => {}); return; }
-  await page.evaluate(() => window.__TAURI__.window.getCurrentWindow().close()).catch(() => {});
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })).catch(() => {});
   await until(() => child.exitCode !== null, 15000);
   await closed; await browser?.close().catch(() => {});
 }
@@ -214,7 +214,8 @@ try {
     await expect(page.locator('[data-build-identity]')).toBeVisible();
     await expect(page.locator('[data-config-location]')).toHaveCount(0);
     assert.equal(environment.logAvailable, true);
-    const logDir = await page.evaluate(() => window.__TAURI__.path.appLogDir());
+    // withGlobalTauri=false 后无 window.__TAURI__；直接调 path 插件（BaseDirectory.AppLog）。
+    const logDir = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 17 }));
     assert.ok(logDir.replace(/\\/g, '/').split('/').includes(identifier));
     const logs = (await readdir(logDir)).filter(file => /^ste(?:\.[12])?\.log$/.test(file)); assert.ok(logs.length > 0 && logs.length <= 3);
     const text = (await Promise.all(logs.map(file => readFile(path.join(logDir, file), 'utf8')))).join('\n');

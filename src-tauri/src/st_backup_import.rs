@@ -132,11 +132,24 @@ pub struct PreparedSTBackup {
     pub skipped_secrets: usize,
 }
 
+/// 临时目录名的随机部分：时间戳混入标准库按进程随机播种的 SipHash 密钥，外部进程无法预测。
 fn nonce() -> Result<u128, String> {
-    SystemTime::now()
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
-        .map_err(|error| format!("生成临时导入目录名失败: {error}"))
+        .map_err(|error| format!("生成临时导入目录名失败: {error}"))?;
+    let mut high = RandomState::new().build_hasher();
+    high.write_u128(nanos);
+    let mut low = RandomState::new().build_hasher();
+    low.write_u64(high.finish());
+    Ok(((high.finish() as u128) << 64) | low.finish() as u128)
+}
+
+/// 独占创建临时目录：只建最后一级，已存在（含被抢先放置的目录或联接点）即报错，绝不复用。
+fn create_private_temp_dir(root: &Path) -> io::Result<()> {
+    fs::create_dir(root)
 }
 
 fn is_windows_reserved_stem(segment: &str) -> bool {
@@ -410,7 +423,8 @@ pub async fn prepare_st_backup_import(
 
         let root =
             std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{}", std::process::id(), nonce()?));
-        fs::create_dir_all(&root)
+        // 独占创建：目录已存在（可能被本机其他进程抢先放置联接点）时直接失败，不复用。
+        create_private_temp_dir(&root)
             .map_err(|error| format!("创建临时导入目录失败 {}: {error}", root.display()))?;
         temp_root = Some(root.clone());
 
@@ -454,6 +468,19 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use zip::write::{SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn temp_dir_creation_is_exclusive_and_names_are_unpredictable() {
+        let a = nonce().unwrap();
+        let b = nonce().unwrap();
+        assert_ne!(a, b, "两次生成的随机名不应相同");
+        let root = std::env::temp_dir().join(format!("{TEMP_PREFIX}excl-{}-{a}", std::process::id()));
+        create_private_temp_dir(&root).unwrap();
+        // 目录已存在（模拟被抢占）时必须失败，而不是静默复用
+        let err = create_private_temp_dir(&root).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        fs::remove_dir(&root).unwrap();
+    }
 
     fn zip_with(entries: &[(&str, &[u8])]) -> ZipArchive<Cursor<Vec<u8>>> {
         let mut bytes = Cursor::new(Vec::new());

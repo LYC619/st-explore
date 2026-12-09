@@ -391,7 +391,8 @@ impl CloudTavernHub {
                 attempt.follow()
             } else {
                 attempt.error(format!(
-                    "STE_CLOUD_SCOPE:云酒馆重定向超出允许范围或次数过多: {target}"
+                    "STE_CLOUD_SCOPE:云酒馆重定向超出允许范围或次数过多: {}",
+                    redact_url_for_error(&target)
                 ))
             }
         });
@@ -879,7 +880,7 @@ pub async fn cloud_tavern_http_request(
         let mut res = req
             .send()
             .await
-            .map_err(|e| format!("STE_CLOUD_NETWORK:连接云酒馆失败: {e}"))?;
+            .map_err(|e| format!("STE_CLOUD_NETWORK:连接云酒馆失败: {}", e.without_url()))?;
 
         if let Some(len) = res.content_length() {
             if len > MAX_CLOUD_HTTP_BYTES {
@@ -902,7 +903,7 @@ pub async fn cloud_tavern_http_request(
         while let Some(chunk) = res
             .chunk()
             .await
-            .map_err(|e| format!("STE_CLOUD_NETWORK:读取云酒馆响应中断: {e}"))?
+            .map_err(|e| format!("STE_CLOUD_NETWORK:读取云酒馆响应中断: {}", e.without_url()))?
         {
             if (bytes.len() as u64) + (chunk.len() as u64) > MAX_CLOUD_HTTP_BYTES {
                 return Err("STE_CLOUD_OVERSIZED:云酒馆返回的数据超过 64 MB 安全上限，请先在酒馆侧拆分后再拉取".into());
@@ -956,9 +957,33 @@ pub async fn cloud_tavern_http_request(
     .await
 }
 
+/// 错误文案用的 URL 脱敏：去掉 userinfo、query 与 fragment，避免查询参数里的 token 进入提示或日志。
+fn redact_url_for_error(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut url) => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => "<无法解析的地址>".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_url_for_error_strips_query_fragment_and_userinfo() {
+        assert_eq!(
+            redact_url_for_error("https://user:pw@tavern.example.com:8000/api/x?token=SECRET&a=1#frag"),
+            "https://tavern.example.com:8000/api/x"
+        );
+        assert_eq!(redact_url_for_error("http://127.0.0.1/a"), "http://127.0.0.1/a");
+        assert!(!redact_url_for_error("not a url?token=SECRET").contains("SECRET"));
+    }
 
     #[test]
     fn url_origin_and_base_scope_enforce_origin_and_subpath_boundaries() {

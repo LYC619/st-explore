@@ -63,8 +63,8 @@ async function start() {
     page.on('response', response => { if (new URL(response.url()).hostname === 'tauri.localhost' && response.status() >= 400) report.assetFailures.push({ url: response.url(), status: response.status() }); });
   };
   session.context.pages().forEach(observe); session.context.on('page', observe);
-  await session.page.waitForFunction(() => !!window.__TAURI__?.core);
-  session.invoke = (command, args) => session.page.evaluate(({ command, args }) => window.__TAURI__.core.invoke(command, args), { command, args });
+  await session.page.waitForFunction(() => !!window.__TAURI_INTERNALS__?.invoke);
+  session.invoke = (command, args) => session.page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
   const environment = await session.invoke('get_environment_info');
   for (const location of [environment.nominalPath, environment.resolvedPath].filter(Boolean)) assert.equal(path.basename(location.replace(/\\/g, '/')), identifier);
   session.configDir = environment.nominalPath;
@@ -76,7 +76,7 @@ async function start() {
 async function stop(session) {
   if (!session) return;
   if (session.child.exitCode === null) {
-    await session.page.evaluate(() => window.__TAURI__.window.getCurrentWindow().close()).catch(() => {});
+    await session.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })).catch(() => {});
     await until(() => session.child.exitCode !== null, 20000);
   }
   const code = await session.closed;
@@ -154,7 +154,7 @@ try {
     await expect(page).toHaveURL(/\/chat\?storyId=/);
     storyId=new URL(page.url()).searchParams.get('storyId');
     await expect(page.locator('[data-detached-sync-banner]')).toBeVisible();
-    const labels=await page.evaluate(async()=> (await window.__TAURI__.webviewWindow.getAllWebviewWindows()).map(win=>win.label));
+    const labels=await page.evaluate(()=> window.__TAURI_INTERNALS__.invoke('plugin:window|get_all_windows'));
     assert.ok(labels.some(label=>label.startsWith('tavern-detached-')));
     assert.equal(report.assetFailures.length,0);assert.equal(report.runtimeErrors.length,0);
     return {nativeLabels:labels,cardCount:1,storyCount:1,resourceFailures:0};
@@ -201,8 +201,8 @@ try {
     await expect(app.page).toHaveURL(new RegExp(`/play/${storyId}`));
     await expect(app.page.frameLocator('iframe').locator('#send_textarea')).toHaveValue('Synthetic native saved draft');
     await delay(5000);
-    const labels=await app.page.evaluate(async()=> (await window.__TAURI__.webviewWindow.getAllWebviewWindows()).map(win=>win.label));
-    report.nativeAfterDock=await app.page.evaluate(async()=>Promise.all((await window.__TAURI__.webviewWindow.getAllWebviewWindows()).map(async win=>{try{return {label:win.label,visible:await win.isVisible(),size:await win.innerSize()};}catch(e){return {label:win.label,error:String(e)};}})));
+    const labels=await app.page.evaluate(()=> window.__TAURI_INTERNALS__.invoke('plugin:window|get_all_windows'));
+    report.nativeAfterDock=await app.page.evaluate(async()=>{const call=window.__TAURI_INTERNALS__.invoke;return Promise.all((await call('plugin:window|get_all_windows')).map(async label=>{try{return {label,visible:await call('plugin:window|is_visible',{label}),size:await call('plugin:window|inner_size',{label})};}catch(e){return {label,error:String(e)};}}));});
     const unload=await app.page.evaluate(()=>window.__nativeUnload);report.nativeDockUnload=unload;
     assert.deepEqual(labels,['main']);assert.equal(unload.prevented,0);assert.equal(unload.count,1);
     return {beforeUnload:unload,nativeLabels:labels,draftRestored:true};
