@@ -406,15 +406,78 @@ fn remove_empty_dir_impl(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// STE-SEC-04：Windows 上 fs::rename 带 REPLACE_EXISTING，会静默覆盖并发创建的目标；
+/// 这里直接调 MoveFileExW(flags=0)，目标已存在时由系统原子地拒绝。
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (from_w, to_w) = (wide(from), wide(to));
+    let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) };
+    if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+    }
+    fs::rename(from, to)
+}
+
 fn rename_impl(from: &Path, to: &Path) -> Result<(), String> {
-    if to.exists() {
+    let from_meta = fs::symlink_metadata(from).map_err(|e| fs_io_mutation_error(from, e))?;
+    if from_meta.file_type().is_symlink() || is_reparse_point(&from_meta) {
+        return Err(fs_mutation_error("unsafe-path", from, "link or reparse point"));
+    }
+    if fs::symlink_metadata(to).is_ok() {
         return Err(format!("目标已存在，拒绝覆盖: {}", to.display()));
     }
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
     }
-    fs::rename(from, to).map_err(|e| format!("改名失败 {} → {}: {e}", from.display(), to.display()))
+    rename_no_replace(from, to).map_err(|e| {
+        // 183 ERROR_ALREADY_EXISTS / 80 ERROR_FILE_EXISTS：检查后被并发创建
+        if e.kind() == std::io::ErrorKind::AlreadyExists || matches!(e.raw_os_error(), Some(183) | Some(80)) {
+            format!("目标已存在，拒绝覆盖: {}", to.display())
+        } else {
+            format!("改名失败 {} → {}: {e}", from.display(), to.display())
+        }
+    })
+}
+
+/// STE-SEC-03：库控制目录只允许后端内部逻辑访问。
+/// Windows 文件名不区分大小写，且会忽略结尾的 `.` 和空格，所以这里也一并归一。
+const CONTROL_DIR_NAME: &str = ".ste-control";
+
+fn is_control_dir_name(segment: &str) -> bool {
+    segment
+        .trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(CONTROL_DIR_NAME)
+}
+
+fn reject_control_dir_relative(relative: &str) -> Result<(), String> {
+    let first = relative.split('/').next().unwrap_or("");
+    if is_control_dir_name(first) {
+        return Err(fs_mutation_error("unsafe-path", Path::new(relative), "库控制目录 .ste-control 只能由程序内部访问"));
+    }
+    Ok(())
+}
+
+fn reject_control_dir_absolute(path: &Path) -> Result<(), String> {
+    let hit = path.components().any(|part| match part {
+        Component::Normal(name) => name.to_str().is_some_and(is_control_dir_name),
+        _ => false,
+    });
+    if hit {
+        return Err(fs_mutation_error("unsafe-path", path, "库控制目录 .ste-control 只能由程序内部访问"));
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -674,6 +737,7 @@ fn authorized_mutation_path(
     if relative.is_empty() {
         return Err(fs_mutation_error("unsafe-path", Path::new(relative), "file path required"));
     }
+    reject_control_dir_relative(relative)?;
     let canonical = roots
         .resolve_root(root)
         .map_err(|error| fs_mutation_error("unsafe-path", Path::new(root), error))?;
@@ -683,6 +747,7 @@ fn authorized_mutation_path(
 }
 
 fn authorized_writable_path(roots: &AuthorizedRoots, root: &str, relative: &str) -> Result<PathBuf, String> {
+    reject_control_dir_relative(relative)?;
     let target = authorized_rooted_path(roots, root, relative)?;
     roots.ensure_writable(&target)?;
     Ok(target)
@@ -734,6 +799,7 @@ fn authorized_read_absolute_path(roots: &AuthorizedRoots, path: &str) -> Result<
 }
 
 fn authorized_write_absolute_path(roots: &AuthorizedRoots, path: &str) -> Result<PathBuf, String> {
+    reject_control_dir_absolute(Path::new(path))?;
     let target = authorized_absolute_target(roots, path)?;
     roots.ensure_writable(&target)?;
     Ok(target)
@@ -763,6 +829,10 @@ fn authorized_absolute_target(roots: &AuthorizedRoots, path: &str) -> Result<Pat
     if let Ok(metadata) = fs::symlink_metadata(requested) {
         if metadata.file_type().is_symlink() {
             return Err(format!("拒绝写入符号链接: {path}"));
+        }
+        // STE-SEC-06：与 authorized_read_absolute_path 保持一致
+        if is_reparse_point(&metadata) {
+            return Err(format!("拒绝写入重解析点: {path}"));
         }
     }
     let parent = requested
@@ -1314,11 +1384,15 @@ fn vault_open_path(
 fn validate_external_open(path: &Path) -> Result<(), String> {
     if path.is_dir() { return Ok(()); }
     let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    // STE-SEC-07：网页/SVG 可能带脚本，交给浏览器会在 file:// 下运行并读取同目录文件
+    if matches!(extension.as_str(), "html" | "htm" | "xhtml" | "svg" | "svgz") {
+        return Err(fs_mutation_error("unsafe-path", path, "网页和 SVG 文件可能含脚本，不能直接打开，请使用“在文件管理器中显示”后自行确认"));
+    }
     if matches!(extension.as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif" | "ico" | "tif" | "tiff"
         | "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus"
         | "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v"
-        | "pdf" | "txt" | "md" | "json" | "jsonl" | "csv" | "log" | "html" | "htm" | "svg") {
+        | "pdf" | "txt" | "md" | "json" | "jsonl" | "csv" | "log") {
         Ok(())
     } else {
         Err(fs_mutation_error("unsafe-path", path, "此文件类型不能直接打开，请使用“在文件管理器中显示”后自行确认"))
@@ -1349,7 +1423,8 @@ async fn vault_rename(
     let roots = roots.inner().clone();
     let diag_path = from.clone();
     run_blocking_cmd("vault_rename", Some(diag_path), move || {
-        if from.is_empty() || to.is_empty() || from == ".ste-control" || to == ".ste-control" { return Err("不能移动库根或库控制目录".into()); }
+        if from.is_empty() || to.is_empty() { return Err("不能移动库根".into()); }
+        // .ste-control 及其子路径由 authorized_writable_path 统一拦截（STE-SEC-03）
         rename_impl(
             &authorized_writable_path(&roots, &root, &from)?,
             &authorized_writable_path(&roots, &root, &to)?,
@@ -1936,12 +2011,90 @@ mod tests {
         }
         assert!(validate_external_open(Path::new("synthetic.PDF.exe")).is_err());
         assert!(validate_external_open(Path::new("synthetic.CMD")).is_err());
-        for name in ["synthetic.PNG", "synthetic.pdf", "synthetic.mp4", "synthetic.html", "synthetic.jsonl", "synthetic.md"] {
+        for name in ["synthetic.PNG", "synthetic.pdf", "synthetic.mp4", "synthetic.jsonl", "synthetic.md"] {
             assert!(validate_external_open(Path::new(name)).is_ok(), "{name}");
         }
         let directory = temp_root("external-open-directory");
         assert!(validate_external_open(&directory).is_ok());
         fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn external_open_rejects_html_and_svg_with_reveal_hint() {
+        for name in ["card.html", "card.HTM", "page.xhtml", "icon.svg", "icon.SVG", "icon.svgz"] {
+            let error = validate_external_open(Path::new(name)).unwrap_err();
+            assert_eq!(mutation_code(&error), "unsafe-path", "{name}");
+            assert!(error.contains("文件管理器"), "{name}");
+        }
+    }
+
+    #[test]
+    fn control_dir_and_subpaths_rejected_for_mutations() {
+        for bad in [".ste-control", ".ste-control/lease.json", ".STE-CONTROL/journal/x", ".ste-control./x", ".ste-control  /x", ".Ste-Control. ./a/b"] {
+            let error = reject_control_dir_relative(bad).unwrap_err();
+            assert_eq!(mutation_code(&error), "unsafe-path", "{bad}");
+        }
+        for ok in ["notes/.ste-control", ".ste-controller/x", "ste-control/x", "角色/档案.json"] {
+            assert!(reject_control_dir_relative(ok).is_ok(), "{ok}");
+        }
+        let root = temp_root("control-abs");
+        assert!(reject_control_dir_absolute(&root.join(".STE-CONTROL.").join("lease")).is_err());
+        assert!(reject_control_dir_absolute(&root.join("export").join("pack.zip")).is_ok());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_never_overwrites_existing_target() {
+        let root = temp_root("rename-no-replace");
+        let from = root.join("a.txt");
+        let to = root.join("b.txt");
+        fs::write(&from, "from").unwrap();
+        fs::write(&to, "keep").unwrap();
+        assert!(rename_impl(&from, &to).unwrap_err().contains("拒绝覆盖"));
+        // 绕过预检直接走底层：必须由系统拒绝，而不是覆盖
+        assert!(rename_no_replace(&from, &to).is_err());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(&from).unwrap(), "from");
+        let moved = root.join("子目录").join("c.txt");
+        rename_impl(&from, &moved).unwrap();
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "from");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_rejects_link_source() {
+        let root = temp_root("rename-link-src");
+        let real = root.join("real.txt");
+        fs::write(&real, "x").unwrap();
+        let link = root.join("link.txt");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&real, &link).is_ok();
+        if created {
+            let error = rename_impl(&link, &root.join("moved.txt")).unwrap_err();
+            assert_eq!(mutation_code(&error), "unsafe-path");
+            assert!(!root.join("moved.txt").exists());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn absolute_write_target_rejects_link_or_reparse_file() {
+        let root = temp_root("abs-write-link");
+        let roots = AuthorizedRoots::default();
+        let real = root.join("real.zip");
+        fs::write(&real, "x").unwrap();
+        let link = root.join("pack.zip");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&real, &link).is_ok();
+        if created {
+            let error = authorized_absolute_target(&roots, link.to_str().unwrap()).unwrap_err();
+            assert!(error.contains("符号链接") || error.contains("重解析点") || error.contains("链接"), "{error}");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

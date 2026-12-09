@@ -78,9 +78,10 @@ export function createDirectHttpTransport(
       if (req.method === 'POST') {
         headers['Content-Type'] = 'application/json';
       }
-      if (credentials.basicUsername && credentials.basicPassword) {
-        headers.Authorization = encodeBasicAuthHeader(credentials.basicUsername, credentials.basicPassword);
-      }
+      // Authorization 由后端写入（STE-SEC-01：前端传入的敏感头会被后端丢弃）
+      const basicAuth = credentials.basicUsername && credentials.basicPassword
+        ? encodeBasicAuthHeader(credentials.basicUsername, credentials.basicPassword)
+        : undefined;
       if (credentials.customHeaders) {
         for (const item of credentials.customHeaders) {
           headers[item.name] = item.value;
@@ -98,6 +99,8 @@ export function createDirectHttpTransport(
       return invoke<STCloudRawResponse>('cloud_tavern_http_request', {
         options: {
           connectionId: connection.id,
+          baseUrl,
+          basicAuth,
           url,
           method: req.method,
           headers,

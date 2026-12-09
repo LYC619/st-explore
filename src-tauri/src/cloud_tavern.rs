@@ -39,6 +39,8 @@ struct HubInner {
 pub struct CloudTavernHub {
     inner: Arc<Mutex<HubInner>>,
     http_clients: Arc<Mutex<HashMap<String, reqwest::Client>>>,
+    /// STE-SEC-01：每个 connection_id 首次请求时绑定 origin + base_path，之后不可改，只能 reset 后重绑（reset 会同时清掉 Cookie）
+    http_scopes: Arc<Mutex<HashMap<String, HttpScope>>>,
     seq: Arc<AtomicU64>,
 }
 
@@ -132,6 +134,51 @@ pub fn url_matches_base_scope(
     }
     let cand_path = parsed.path();
     cand_path == clean_expected || cand_path.starts_with(&format!("{clean_expected}/"))
+}
+
+const MAX_CLOUD_REDIRECTS: usize = 5;
+/// 前端不得自带的请求头：Cookie 由后端 cookie_store 管，Origin 由后端统一写，Host/Authorization 防伪造
+const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
+    "cookie",
+    "cookie2",
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "origin",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpScope {
+    pub origin: String,
+    pub base_path: String,
+}
+
+pub fn http_scope_from_base_url(raw: &str) -> Result<HttpScope, String> {
+    let (parsed, origin) = url_origin(raw)?;
+    Ok(HttpScope {
+        origin,
+        base_path: normalize_base_path(parsed.path()),
+    })
+}
+
+pub fn url_in_http_scope(url: &str, scope: &HttpScope) -> bool {
+    url_matches_base_scope(url, &scope.origin, &scope.base_path)
+}
+
+/// previous_hops = reqwest 已访问过的地址数（含首个请求）
+fn redirect_allowed(next_url: &str, previous_hops: usize, scope: &HttpScope) -> bool {
+    previous_hops <= MAX_CLOUD_REDIRECTS && url_in_http_scope(next_url, scope)
+}
+
+fn is_forbidden_request_header(name: &str) -> bool {
+    let name = name.trim();
+    FORBIDDEN_REQUEST_HEADERS
+        .iter()
+        .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+}
+
+fn is_stripped_response_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("set-cookie") || name.eq_ignore_ascii_case("set-cookie2")
 }
 
 #[cfg(windows)]
@@ -314,7 +361,22 @@ impl CloudTavernHub {
         }
     }
 
-    fn http_client_for(&self, connection_id: &str) -> Result<reqwest::Client, String> {
+    fn bind_http_scope(&self, connection_id: &str, scope: HttpScope) -> Result<HttpScope, String> {
+        let mut guard = self
+            .http_scopes
+            .lock()
+            .map_err(|_| "云酒馆 HTTP 范围锁异常".to_string())?;
+        if let Some(existing) = guard.get(connection_id) {
+            if *existing != scope {
+                return Err("STE_CLOUD_SCOPE:该连接已绑定另一个云酒馆地址，请先重置连接会话".into());
+            }
+            return Ok(existing.clone());
+        }
+        guard.insert(connection_id.to_string(), scope.clone());
+        Ok(scope)
+    }
+
+    fn http_client_for(&self, connection_id: &str, scope: &HttpScope) -> Result<reqwest::Client, String> {
         let mut guard = self
             .http_clients
             .lock()
@@ -322,9 +384,20 @@ impl CloudTavernHub {
         if let Some(existing) = guard.get(connection_id) {
             return Ok(existing.clone());
         }
+        let redirect_scope = scope.clone();
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            let target = attempt.url().to_string();
+            if redirect_allowed(&target, attempt.previous().len(), &redirect_scope) {
+                attempt.follow()
+            } else {
+                attempt.error(format!(
+                    "STE_CLOUD_SCOPE:云酒馆重定向超出允许范围或次数过多: {target}"
+                ))
+            }
+        });
         let client = reqwest::Client::builder()
             .cookie_store(true)
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(policy)
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .build()
@@ -335,6 +408,9 @@ impl CloudTavernHub {
 
     pub fn reset_http_client(&self, connection_id: &str) {
         if let Ok(mut guard) = self.http_clients.lock() {
+            guard.remove(connection_id);
+        }
+        if let Ok(mut guard) = self.http_scopes.lock() {
             guard.remove(connection_id);
         }
     }
@@ -718,6 +794,10 @@ pub async fn cloud_tavern_command(
 #[serde(rename_all = "camelCase")]
 pub struct CloudHttpRequestOptions {
     pub connection_id: String,
+    /// 连接配置里的酒馆地址；首次请求时绑定为该 connection_id 的允许范围
+    pub base_url: Option<String>,
+    /// 完整的 `Basic xxx` 值；只认这个字段，headers 里的 Authorization 一律丢弃
+    pub basic_auth: Option<String>,
     pub url: String,
     pub method: String,
     pub headers: Option<HashMap<String, String>>,
@@ -755,14 +835,22 @@ pub async fn cloud_tavern_http_request(
 ) -> Result<CloudHttpResponsePayload, String> {
     crate::diagnostics::command_async("cloud_tavern_http_request", None, async move {
         ensure_main_caller(&caller)?;
-        let (_, target_origin) = url_origin(&options.url)?;
+        let base_url = options
+            .base_url
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "STE_CLOUD_SCOPE:云酒馆请求缺少连接地址".to_string())?;
+        let scope = hub.bind_http_scope(&options.connection_id, http_scope_from_base_url(base_url)?)?;
         let parsed_target = reqwest::Url::parse(options.url.trim())
             .map_err(|_| "云酒馆请求地址格式不正确".to_string())?;
         if parsed_target.scheme() != "http" && parsed_target.scheme() != "https" {
             return Err("仅支持 http 或 https 协议".into());
         }
+        if !url_in_http_scope(options.url.trim(), &scope) {
+            return Err("STE_CLOUD_SCOPE:请求地址超出该云酒馆连接允许的范围".into());
+        }
 
-        let client = hub.http_client_for(&options.connection_id)?;
+        let client = hub.http_client_for(&options.connection_id, &scope)?;
         let method = match options.method.to_ascii_uppercase().as_str() {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
@@ -770,17 +858,17 @@ pub async fn cloud_tavern_http_request(
         };
 
         let mut req = client.request(method.clone(), parsed_target);
-        let mut has_origin = false;
         if let Some(hdrs) = &options.headers {
             for (k, v) in hdrs {
-                if k.eq_ignore_ascii_case("origin") {
-                    has_origin = true;
+                if is_forbidden_request_header(k) {
+                    continue;
                 }
                 req = req.header(k.as_str(), v.as_str());
             }
         }
-        if !has_origin {
-            req = req.header("Origin", target_origin);
+        req = req.header("Origin", scope.origin.clone());
+        if let Some(auth) = options.basic_auth.as_deref().filter(|v| v.starts_with("Basic ")) {
+            req = req.header("Authorization", auth);
         }
         if method == reqwest::Method::POST {
             if let Some(body) = options.body {
@@ -802,6 +890,9 @@ pub async fn cloud_tavern_http_request(
         let status = res.status().as_u16();
         let mut headers = HashMap::new();
         for (name, val) in res.headers() {
+            if is_stripped_response_header(name.as_str()) {
+                continue;
+            }
             if let Ok(text) = val.to_str() {
                 headers.insert(name.as_str().to_string(), text.to_string());
             }
@@ -976,5 +1067,61 @@ mod tests {
 
         hub.clear_and_abort("closed");
         assert_eq!(rx.recv_timeout(Duration::from_millis(100)).unwrap().unwrap_err(), "closed");
+    }
+
+    #[test]
+    fn http_scope_rejects_out_of_scope_targets() {
+        let scope = http_scope_from_base_url("https://tavern.example.com/st/").unwrap();
+        assert_eq!(scope.origin, "https://tavern.example.com");
+        assert_eq!(scope.base_path, "/st");
+        assert!(url_in_http_scope("https://tavern.example.com/st/api/chats/get?x=1", &scope));
+        for bad in [
+            "http://127.0.0.1:8000/st/api",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://tavern.example.com/other/api",
+            "https://tavern.example.com/stadmin",
+            "http://tavern.example.com/st/api",
+            "https://tavern.example.com:8443/st/api",
+            "https://user:pw@tavern.example.com/st/api",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(!url_in_http_scope(bad, &scope), "{bad}");
+        }
+    }
+
+    #[test]
+    fn http_scope_binding_is_sticky_until_reset() {
+        let hub = CloudTavernHub::default();
+        let a = http_scope_from_base_url("https://a.example.com/st").unwrap();
+        let evil = http_scope_from_base_url("http://127.0.0.1:9000").unwrap();
+        assert_eq!(hub.bind_http_scope("conn", a.clone()).unwrap(), a);
+        assert_eq!(hub.bind_http_scope("conn", a.clone()).unwrap(), a);
+        assert!(hub.bind_http_scope("conn", evil.clone()).unwrap_err().starts_with("STE_CLOUD_SCOPE:"));
+        hub.reset_http_client("conn");
+        assert_eq!(hub.bind_http_scope("conn", evil.clone()).unwrap(), evil);
+    }
+
+    #[test]
+    fn redirects_must_stay_in_scope_and_under_hop_limit() {
+        let scope = http_scope_from_base_url("https://tavern.example.com/st").unwrap();
+        assert!(redirect_allowed("https://tavern.example.com/st/login", 1, &scope));
+        assert!(!redirect_allowed("https://evil.example.com/st/login", 1, &scope));
+        assert!(!redirect_allowed("http://127.0.0.1/", 1, &scope));
+        assert!(!redirect_allowed("https://tavern.example.com/other", 1, &scope));
+        assert!(!redirect_allowed("https://tavern.example.com/st/loop", MAX_CLOUD_REDIRECTS + 1, &scope));
+    }
+
+    #[test]
+    fn sensitive_request_headers_filtered_and_set_cookie_stripped() {
+        for name in ["cookie", "Cookie", "HOST", "Authorization", "origin", " Origin ", "proxy-authorization", "cookie2"] {
+            assert!(is_forbidden_request_header(name), "{name}");
+        }
+        for name in ["content-type", "accept", "x-csrf-token"] {
+            assert!(!is_forbidden_request_header(name), "{name}");
+        }
+        assert!(is_stripped_response_header("set-cookie"));
+        assert!(is_stripped_response_header("Set-Cookie"));
+        assert!(is_stripped_response_header("set-cookie2"));
+        assert!(!is_stripped_response_header("content-type"));
     }
 }
