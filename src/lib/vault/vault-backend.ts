@@ -169,7 +169,7 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
   const coordinator = mutationCoordinator(fs);
   let observedRevision = coordinator.revision;
   const mutate = <T>(task: () => Promise<T>): Promise<T> => coordinator.queue.enqueue('records', async () => {
-    try { await ensureIndex(); return await task(); }
+    try { await ensureIndex(); await recoverMaintenance(); return await task(); }
     catch (error) { resetIndex(); maintenanceRecovered = false; throw error; }
     finally { observedRevision = ++coordinator.revision; }
   });
@@ -788,7 +788,10 @@ export function createVault(fs: VaultFs, options: VaultOptions = {}): VaultBacke
     const name = await uniqueStem(parent, stem, [ext], sameParent && cur ? [baseName(cur)] : []);
     const target = joinPath(parent, name + ext);
     if (cur && cur !== target) {
-      await moveRecordFile(fs, cur, target, content);
+      const moved = await moveRecordFile(fs, cur, target, content);
+      // A committed rename can still have a live journal. Retire it before any
+      // later mutation changes the target bytes or their containing directory.
+      if (moved.recoveryPending) maintenanceRecovered = false;
       if (!sameParent) await fs.removeEmptyDir(parentDir(cur)).catch(() => false);
     } else {
       await fs.mkdir(parent);

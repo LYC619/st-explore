@@ -5,7 +5,7 @@ import { useI18n } from '@/lib/i18n/react';
  * 共享同一个故事上下文（角色卡/故事/分支/阅读位置），左侧可收起二级栏切换：
  * 阅读与编辑 / 分卷总结 / 角色日记 / 自定义记录 / 故事树 / 导入与导出。
  */
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, BookOpen, BookOpenCheck, BookOpenText, ArrowDownUp, MessageSquare, Cpu,
@@ -41,6 +41,7 @@ import {
 } from '@/lib/archive-db';
 import { listStoryIndex } from '@/lib/archive-index';
 import { StoryDraftSaver } from '@/lib/story-draft-save';
+import { StorySaveBoundary, type PendingStorySave } from '@/components/workspace/StorySaveBoundary';
 import { parseJsonl, parseJson } from '@/lib/adapters/st';
 import {
   applyGlobalAppearanceToSettings,
@@ -170,7 +171,8 @@ const StoryWorkspace = () => {
   }, [location.state, searchParams, setSearchParams]);
 
   const changeView = useCallback((next: WorkspaceView) => {
-    setView(next);
+    // Apply the view only after navigation succeeds, so a blocked transition
+    // keeps the current editor and its unsaved draft mounted.
     setSearchParams((current) => {
       const copy = new URLSearchParams(current);
       copy.set('view', next);
@@ -192,6 +194,17 @@ const StoryWorkspace = () => {
 
   const storyRef = useRef<ArchiveStory | null>(null);
   const saverRef = useRef(new StoryDraftSaver(updateArchiveStory));
+  const pendingStorySave = useMemo<PendingStorySave>(() => ({
+    isPending: () => saverRef.current.isDirty(),
+    flush: () => saverRef.current.flush(),
+    onError: (error) => toastRef.current({
+      title: tr("故事还未保存，已留在当前页"),
+      description: tr("改动仍在这里。请检查文件库是否可写，然后再次点击返回。{{detail}}", {
+        detail: error instanceof Error ? ` ${error.message}` : '',
+      }),
+      variant: 'destructive',
+    }),
+  }), []);
   const mutateStory = useCallback((fn: (cur: ArchiveStory) => ArchiveStory) => {
     const current = storyRef.current;
     if (!current) return;
@@ -678,6 +691,7 @@ const StoryWorkspace = () => {
         content: <div className="space-y-4">{storyContext}</div>,
       } : undefined}
     >
+      <StorySaveBoundary save={pendingStorySave} guardRoute={!isSummarySurfaceKind(view)} />
       <div className={organizeView ? 'flex h-full min-h-0 flex-col overflow-hidden' : 'flex flex-col'}>
         {showContextBar && (
           <OrganizeContextBar
@@ -851,6 +865,7 @@ const StoryWorkspace = () => {
                 initialTarget={initialTarget}
                 onKindChange={changeSummaryKind}
                 onJumpToFloor={jumpFromRecordToFloor}
+                pendingStorySave={pendingStorySave}
               />
             )}
 

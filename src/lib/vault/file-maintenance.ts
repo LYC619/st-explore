@@ -45,6 +45,9 @@ interface Manifest {
   recycleAfter?: number;
 }
 const RETAINED = '.ste/retained';
+// Only fully recycled operations move here, atomically, with metadata alone.
+// Older readers ignore this directory instead of mistaking cleanup for rollback.
+const FINISHED_RETENTIONS = '.ste/finished-retentions';
 export const RECYCLE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const operationIdPattern = /^[a-f0-9-]{36}$/i;
 const activeOpsOf = (fs: VaultFs) => mutationCoordinator(fs).activeFileOperations;
@@ -528,8 +531,8 @@ async function characterRemovalPreview(vault: VaultBackend, id: string): Promise
   return { store: 'characters', id, records: records.map(record => ({ store: record.store, id: record.record.id })), files, count: files.length, bytes: files.reduce((total, file) => total + file.size, 0), usesTrash: !!vault.fs.trashFile };
 }
 
-async function readManifest(fs: VaultFs, operationId: string): Promise<Manifest> {
-  const path = manifestPath(operationId);
+async function readManifest(fs: VaultFs, operationId: string, parent = RETAINED): Promise<Manifest> {
+  const path = `${parent}/${operationId}/manifest.json`;
   await assertSafePath(fs, path);
   const value = JSON.parse(await fs.readText(path)) as Manifest;
   if (value?.schema !== 1 || value.operationId !== operationId || !operationIdPattern.test(operationId)
@@ -544,8 +547,8 @@ async function readManifest(fs: VaultFs, operationId: string): Promise<Manifest>
   return value;
 }
 
-async function isCommitted(fs: VaultFs, manifest: Manifest): Promise<boolean> {
-  const path = `${RETAINED}/${manifest.operationId}/committed.json`;
+async function isCommitted(fs: VaultFs, manifest: Manifest, parent = RETAINED): Promise<boolean> {
+  const path = `${parent}/${manifest.operationId}/committed.json`;
   if (!(await fs.stat(path)).exists) return false;
   await assertSafePath(fs, path);
   const marker = JSON.parse(await fs.readText(path));
@@ -594,6 +597,11 @@ async function pruneEmptyDirTree(fs: VaultFs, dir: string, depth = 0): Promise<v
 /** Prepared operations have no committed deletion: recover all their source files first. */
 export async function recoverFileMaintenance(fs: VaultFs): Promise<void> {
   await recoverRecordMoves(fs);
+  await mutationCoordinator(fs).queue.enqueue('retention-recovery', () => recoverRetentions(fs));
+}
+
+async function recoverRetentions(fs: VaultFs): Promise<void> {
+  await recoverFinishedRetentions(fs);
   await assertSafePath(fs, RETAINED, true);
   for (const entry of await fs.list(RETAINED)) {
     if (entry.isSymlink || !entry.isDir || !operationIdPattern.test(entry.name)) throw new Error('保留区存在无法确认的恢复内容，请先检查');
@@ -608,6 +616,10 @@ export async function recoverFileMaintenance(fs: VaultFs): Promise<void> {
     }
     const manifest = await readManifest(fs, entry.name);
     if (!await isCommitted(fs, manifest)) await rollback(fs, manifest);
+    else {
+      const pending = await tidyEmptyRetainedOperationsUnlocked(fs, new Set([entry.name]));
+      if (pending.length) console.warn('[vault] 已回收记录清理待重试', pending.length);
+    }
   }
 }
 
@@ -867,32 +879,81 @@ function queueCleanup(scan: FileMaintenanceScan, selectedPaths: string[], expire
         .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
         .filter((x): x is string => Boolean(x)),
     );
-    await tidyEmptyRetainedOperations(scan.vault.fs, ops);
+    res.failed.push(...await tidyEmptyRetainedOperations(scan.vault.fs, ops));
     return res;
   });
 }
 
-async function tidyEmptyRetainedOperations(fs: VaultFs, opIds: Set<string>): Promise<void> {
+/** Once retired, only the two known metadata files may be removed; never a payload or unknown entry. */
+async function cleanFinishedRetention(fs: VaultFs, operationId: string): Promise<void> {
+  const root = `${FINISHED_RETENTIONS}/${operationId}`;
+  await assertSafePath(fs, root);
+  const entries = await fs.list(root);
+  if (entries.some(entry => entry.isDir || entry.isSymlink || !['manifest.json', 'committed.json'].includes(entry.name))) {
+    throw new Error('已回收记录目录含其他文件，已保留，请在文件检查中查看');
+  }
+  const hasManifest = entries.some(entry => entry.name === 'manifest.json');
+  if (hasManifest) {
+    const manifest = await readManifest(fs, operationId, FINISHED_RETENTIONS);
+    if (!await isCommitted(fs, manifest, FINISHED_RETENTIONS)) throw new Error('已回收记录缺少完成标记，已保留');
+  } else if (entries.some(entry => entry.name === 'committed.json')) {
+    const marker = JSON.parse(await fs.readText(`${root}/committed.json`));
+    if (!marker || Object.keys(marker).length !== 1 || !/^[a-f0-9]{64}$/.test(marker.digest)) {
+      throw new Error('已回收记录完成标记损坏，已保留');
+    }
+  }
+  // An interruption after either removal stays outside the rollback namespace.
+  for (const name of ['manifest.json', 'committed.json']) {
+    if (entries.some(entry => entry.name === name)) await fs.removeFile(`${root}/${name}`);
+  }
+  await fs.removeEmptyDir(root);
+}
+
+async function recoverFinishedRetentions(fs: VaultFs): Promise<void> {
+  try {
+    await assertSafePath(fs, FINISHED_RETENTIONS, true);
+    for (const entry of await fs.list(FINISHED_RETENTIONS)) {
+      if (!entry.isDir || entry.isSymlink || !operationIdPattern.test(entry.name)) {
+        console.warn('[vault] 已回收记录目录含未知内容，继续保留');
+        continue;
+      }
+      try { await cleanFinishedRetention(fs, entry.name); }
+      catch (error) { console.warn('[vault] 已回收记录清理待重试', error instanceof Error ? error.name : 'UnknownError'); }
+    }
+  } catch (error) { console.warn('[vault] 已回收记录清理待重试', error instanceof Error ? error.name : 'UnknownError'); }
+}
+
+function tidyEmptyRetainedOperations(fs: VaultFs, opIds: Set<string>): Promise<FileCleanupResult['failed']> {
+  return mutationCoordinator(fs).queue.enqueue('retention-recovery', () => tidyEmptyRetainedOperationsUnlocked(fs, opIds));
+}
+
+async function tidyEmptyRetainedOperationsUnlocked(fs: VaultFs, opIds: Set<string>): Promise<FileCleanupResult['failed']> {
+  const failed: FileCleanupResult['failed'] = [];
   for (const opId of opIds) {
+    if (activeOpsOf(fs).has(opId)) continue;
+    activeOpsOf(fs).add(opId);
     try {
       const m = await readManifest(fs, opId);
-      let anyRemaining = false;
-      for (const f of m.files) {
-        if ((await fs.stat(stagedPath(m, f.path))).exists) { anyRemaining = true; break; }
+      if (!await isCommitted(fs, m)) throw new Error('删除尚未完成，已保留恢复记录');
+      const root = `${RETAINED}/${opId}`, filesRoot = `${root}/files`;
+      if ((await fs.stat(filesRoot)).exists) {
+        if (await hasAnyRetainedFileOrUnsafeEntry(fs, filesRoot)) continue;
+        await pruneEmptyDirTree(fs, filesRoot);
+        if ((await fs.stat(filesRoot)).exists) continue;
       }
-      if (!anyRemaining) {
-        const filesRoot = `${RETAINED}/${opId}/files`;
-        if ((await fs.stat(filesRoot)).exists) {
-          if (await hasAnyRetainedFileOrUnsafeEntry(fs, filesRoot)) continue;
-          await pruneEmptyDirTree(fs, filesRoot);
-          if ((await fs.stat(filesRoot)).exists) continue;
-        }
-        if ((await fs.stat(`${RETAINED}/${opId}/committed.json`)).exists) await fs.removeFile(`${RETAINED}/${opId}/committed.json`);
-        if ((await fs.stat(manifestPath(opId))).exists) await fs.removeFile(manifestPath(opId));
-        await fs.removeEmptyDir(`${RETAINED}/${opId}`);
+      const entries = await fs.list(root);
+      if (entries.some(entry => entry.isDir || entry.isSymlink || !['manifest.json', 'committed.json'].includes(entry.name))) {
+        throw new Error('回收记录目录含其他文件，已保留，请在文件检查中查看');
       }
-    } catch { /* best-effort metadata tidy after file recycle */ }
+      await assertSafePath(fs, FINISHED_RETENTIONS, true);
+      await fs.mkdir(FINISHED_RETENTIONS);
+      // Keep manifest and commit together until the entire operation is no longer recoverable.
+      await fs.rename(root, `${FINISHED_RETENTIONS}/${opId}`);
+      await cleanFinishedRetention(fs, opId);
+    } catch (error) { failed.push({ path: `${RETAINED}/${opId}`, reason: errorText(error) }); }
+    finally { activeOpsOf(fs).delete(opId); }
   }
+  return failed;
 }
 
 async function cleanupFiles(scan: FileMaintenanceScan, selectedPaths: string[], expiredBefore?: number, precomputedFresh?: FileMaintenanceScan): Promise<FileCleanupResult> {
@@ -978,7 +1039,7 @@ export async function recycleExpiredFiles(vault: VaultBackend, now = Date.now())
         .map(p => /^\.ste\/retained\/([a-f0-9-]{36})\/files\//i.exec(p)?.[1])
         .filter((x): x is string => Boolean(x)),
     );
-    await tidyEmptyRetainedOperations(fs, ops);
+    res.failed.push(...await tidyEmptyRetainedOperations(fs, ops));
     return res;
   }, { invalidateIndex: false });
 }
@@ -1031,7 +1092,7 @@ async function recoverRecordMoves(fs: VaultFs): Promise<void> {
 }
 
 /** Preserve one record identity through a cross-directory save, including process restarts. */
-export async function moveRecordFile(fs: VaultFs, from: string, to: string, content: string): Promise<void> {
+export async function moveRecordFile(fs: VaultFs, from: string, to: string, content: string): Promise<{ recoveryPending: boolean }> {
   const epoch = getVaultEpoch();
   await recoverRecordMoves(fs);
   await assertSafePath(fs, from);
@@ -1067,6 +1128,10 @@ export async function moveRecordFile(fs: VaultFs, from: string, to: string, cont
     }
   }
   // Once the target is committed, cleanup errors must not make callers retry the logical move.
-  await finishRecordMove(fs, move, true).catch(error => console.warn('[vault] 移动已提交，恢复记录待清理', error instanceof Error ? error.name : 'UnknownError'));
+  try { await finishRecordMove(fs, move, true); return { recoveryPending: false }; }
+  catch (error) {
+    console.warn('[vault] 移动已提交，恢复记录待清理', error instanceof Error ? error.name : 'UnknownError');
+    return { recoveryPending: true };
+  }
   } finally { active.delete(operationId); }
 }

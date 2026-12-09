@@ -1,4 +1,8 @@
 {
+  "角色卡内容尚未准备好，未推回云端。请在「关联资产」检查世界书和正则，再重试。{{detail}}": "The character card could not be prepared and has not been sent. Check its lorebooks and regex rules under Linked assets, then try again.{{detail}}",
+  "故事还未保存，已留在当前页": "Your story has not been saved. This page will stay open.",
+  "改动仍在这里。请检查文件库是否可写，然后再次点击返回。{{detail}}": "Your edits are still here. Check that your library is writable, then try going back again.{{detail}}",
+  "选择本次推回的世界书": "Choose the lorebook to send to your cloud tavern",
   " — 看起来像{{v0}}，确认后进入对应工具": " — Looks like {{v0}}; confirm to open its tool",
   " — 没认出来，请选择用哪个工具处理": " — Unrecognized; choose a tool",
   " —— 对话时自动填充此处内容 ]": " — filled automatically during chat ]",

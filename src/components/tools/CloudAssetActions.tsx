@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { CloudUpload, ExternalLink, Loader2 } from 'lucide-react';
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { buildCharacterExportSnapshot } from '@/lib/character-export-snapshot';
+import { buildCharacterExportSnapshot, CharacterWorldbookChoiceRequired } from '@/lib/character-export-snapshot';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { ArchiveCharacter } from '@/types/archive';
 import type { NormalizedPreset } from '@/types/preset';
 import type { WorldBook } from '@/types/worldbook';
@@ -31,6 +32,7 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
   const { toast } = useToast();
   const supported = canUseCloudTavern();
   const [busy, setBusy] = useState<'open' | 'push' | null>(null);
+  const [worldbookChoice, setWorldbookChoice] = useState<{ characterId: string; choices: { id: string; title: string }[] } | null>(null);
 
   if (!supported || !isCloudSourcePath(character.sourcePath)) return null;
   const locator = parseCloudSourcePath(character.sourcePath);
@@ -61,13 +63,15 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
     }
   };
 
-  const handlePushCard = async () => {
+  const handlePushCard = async (worldbookId?: string) => {
     if (!locator.avatar) return;
     setBusy('push');
+    let prepared = false;
     try {
       const latest = onBeforePush ? await onBeforePush() : character;
       if (!latest) return;
-      const snapshot = await buildCharacterExportSnapshot(latest.id).catch(() => latest);
+      const snapshot = await buildCharacterExportSnapshot(latest.id, worldbookId);
+      prepared = true;
       const { connection, client, companion } = await resolveCloudClient(locator.connectionId);
       assertCompanionSafeForPush(connection, companion);
 
@@ -89,6 +93,10 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
           : tr("已同步人设、开场白与内置设定（卡面图片保持云端原样）；若网页已打开该角色，刷新即可看到最新内容。")),
       });
     } catch (error) {
+      if (error instanceof CharacterWorldbookChoiceRequired) {
+        setWorldbookChoice({ characterId: character.id, choices: error.choices });
+        return;
+      }
       if (isSTCloudException(error) && error.needsCompanionWindow) {
         try {
           const { connection } = await resolveCloudClient(locator.connectionId);
@@ -105,7 +113,10 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
       }
       toast({
         title: tr("推回角色卡到云酒馆失败"),
-        description: error instanceof Error ? error.message : String(error),
+        description: prepared ? (error instanceof Error ? error.message : String(error))
+          : tr("角色卡内容尚未准备好，未推回云端。请在「关联资产」检查世界书和正则，再重试。{{detail}}", {
+            detail: error instanceof Error ? ` ${error.message}` : '',
+          }),
         variant: 'destructive',
       });
     } finally {
@@ -123,6 +134,20 @@ export function CloudCharacterActions({ character, onBeforePush }: CloudCharacte
         {busy === 'push' ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <CloudUpload className="mr-1 h-3.5 w-3.5" />}
         {tr("推回云端实测")}
       </Button>
+      <Dialog open={worldbookChoice?.characterId === character.id} onOpenChange={open => { if (!open) setWorldbookChoice(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{tr("选择本次推回的世界书")}</DialogTitle>
+            <DialogDescription>{tr("当前角色有多个同级绑定。仅将所选世界书装入这次角色卡，不改变库内关联。")}</DialogDescription>
+          </DialogHeader>
+          {worldbookChoice?.choices.map(choice => (
+            <Button key={choice.id} variant="outline" disabled={busy !== null} onClick={() => {
+              setWorldbookChoice(null);
+              void handlePushCard(choice.id);
+            }}>{choice.title}</Button>
+          ))}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

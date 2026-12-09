@@ -227,6 +227,19 @@ const CharacterPage = () => {
   const [exportChoice, setExportChoice] = useState<{ format: 'json' | 'file'; choices: { id: string; title: string }[] } | null>(null);
   const [cardEdits, setCardEdits] = useState<CardEdits | null>(null);
   const [displayNameDraft, setDisplayNameDraft] = useState('');
+  const displayNameWriteRef = useRef<{ id: string; name: string } | null>(null);
+  const draftRevisionRef = useRef(0);
+  const activeCharacterIdRef = useRef(id);
+  activeCharacterIdRef.current = id;
+  const cardSaveLockRef = useRef(false);
+  const changeCardEdit = useCallback(<K extends keyof CardEdits>(key: K, value: CardEdits[K]) => {
+    draftRevisionRef.current++;
+    setCardEdits(current => current ? { ...current, [key]: value } : current);
+  }, []);
+  const changeDisplayNameDraft = useCallback((value: string) => {
+    draftRevisionRef.current++;
+    setDisplayNameDraft(value);
+  }, []);
   const [tavernUserName, setTavernUserName] = useState(tr("你"));
   const [cardSaving, setCardSaving] = useState(false);
   const [startingPlay, setStartingPlay] = useState(false);
@@ -320,9 +333,19 @@ const CharacterPage = () => {
   }, [character?.id]);
 
   // 展示名有两个编辑入口（头部铅笔弹窗 / 卡编辑页签）：档案值变化时同步草稿，防止旧草稿把另一入口刚保存的值回写掉。
+  const savedDisplayNameRef = useRef('');
   useEffect(() => {
-    setDisplayNameDraft(character?.displayMeta?.name ?? '');
-  }, [character?.displayMeta?.name]);
+    const previous = savedDisplayNameRef.current;
+    const next = character?.displayMeta?.name ?? '';
+    savedDisplayNameRef.current = next;
+    // Our own write is acknowledged by saveDisplayName's revision check, including
+    // a new draft that happens to equal the old saved name (or clears it again).
+    if (displayNameWriteRef.current?.id === character?.id && displayNameWriteRef.current?.name === next) {
+      displayNameWriteRef.current = null;
+      return;
+    }
+    setDisplayNameDraft(current => current === previous ? next : current);
+  }, [character?.id, character?.displayMeta?.name]);
 
   const norm = useMemo(() => (character ? normalizeCharacterCard(character.card) : null), [character]);
   const cardDirty = useMemo(() => {
@@ -383,34 +406,49 @@ const CharacterPage = () => {
 
   const saveCardEdits = useCallback(async (): Promise<ArchiveCharacter | null> => {
     // 直跳到另一角色而新档案尚未加载完成时，character 仍是旧卡；禁止把旧卡整卡写进新 id。
-    if (!character || character.id !== id || !cardEdits || cardSaving) return null;
+    if (!character || character.id !== id || !cardEdits || cardSaveLockRef.current) return null;
+    const revision = draftRevisionRef.current;
+    cardSaveLockRef.current = true;
     setCardSaving(true);
     try {
       const next = applyCharacterPageCardEdits(character, cardEdits);
       const saved = await patchCharacter({ name: next.name, subtitle: next.subtitle, card: next.card, pngBase64: next.pngBase64 });
-      setCardEdits(editsFromNormalized(normalizeCharacterCard(saved.card)));
+      // The write acknowledges only the submitted draft. Keep input made while it was pending.
+      if (activeCharacterIdRef.current !== id || draftRevisionRef.current !== revision) return null;
+      setCardEdits(current => current === cardEdits ? editsFromNormalized(normalizeCharacterCard(saved.card)) : current);
       toast({ title: tr("角色卡已保存"), description: tr("实际名、核心字段和开场白已更新。") });
       return saved;
     } catch (error) {
       toast({ title: tr("角色卡保存失败"), description: error instanceof Error ? error.message : tr("请检查内容后重试"), variant: 'destructive' });
       return null;
     } finally {
+      cardSaveLockRef.current = false;
       setCardSaving(false);
     }
-  }, [cardEdits, cardSaving, character, id, patchCharacter, toast]);
+  }, [cardEdits, character, id, patchCharacter, toast]);
 
   const saveDisplayName = useCallback(async (): Promise<ArchiveCharacter | null> => {
-    if (!character || character.id !== id) return null;
+    if (!character || character.id !== id || cardSaveLockRef.current) return null;
     // 与档案值相同则跳过：避免多余写入和「已保存」噪音提示。
     if ((displayNameDraft.trim() || undefined) === character.displayMeta?.name) return character;
+    const revision = draftRevisionRef.current;
+    cardSaveLockRef.current = true;
+    setCardSaving(true);
     try {
       const next = applyCharacterPageDisplayMeta(character, { name: displayNameDraft });
+      displayNameWriteRef.current = { id: character.id, name: next.displayMeta?.name ?? '' };
       const saved = await patchCharacter({ displayMeta: next.displayMeta });
+      if (activeCharacterIdRef.current !== id || draftRevisionRef.current !== revision) return null;
+      setDisplayNameDraft(current => current === displayNameDraft ? (saved.displayMeta?.name ?? '') : current);
       toast({ title: tr("展示名已保存") });
       return saved;
     } catch (error) {
+      displayNameWriteRef.current = null;
       toast({ title: tr("展示名保存失败"), description: error instanceof Error ? error.message : tr("请重试"), variant: 'destructive' });
       return null;
+    } finally {
+      cardSaveLockRef.current = false;
+      setCardSaving(false);
     }
   }, [character, displayNameDraft, id, patchCharacter, toast]);
 
@@ -474,6 +512,7 @@ const CharacterPage = () => {
 
   const ensureLatestSavedCharacter = useCallback(async (): Promise<ArchiveCharacter | null> => {
     if (!character || character.id !== id) return null;
+    const revision = draftRevisionRef.current;
     let latest: ArchiveCharacter = character;
     if (cardDirty) {
       const saved = await saveCardEdits();
@@ -485,7 +524,7 @@ const CharacterPage = () => {
       if (!saved) return null;
       latest = saved;
     }
-    return latest;
+    return activeCharacterIdRef.current === id && draftRevisionRef.current === revision ? latest : null;
   }, [cardDirty, character, displayNameDirty, id, saveCardEdits, saveDisplayName]);
 
   const flushUnsavedCardEdits = useCallback(async (): Promise<boolean> => {
@@ -1107,8 +1146,8 @@ const CharacterPage = () => {
                    edits={cardEdits}
                    displayName={displayNameDraft}
                    dirty={cardDirty || displayNameDirty}
-                   onEditChange={(key, value) => setCardEdits((current) => (current ? { ...current, [key]: value } : current))}
-                   onDisplayNameChange={setDisplayNameDraft}
+                   onEditChange={changeCardEdit}
+                   onDisplayNameChange={changeDisplayNameDraft}
                    onSave={flushUnsavedCardEdits}
                    onDiscard={discardCardEdits}
                    saving={cardSaving}
@@ -1128,7 +1167,7 @@ const CharacterPage = () => {
                    saving={cardSaving}
                    onSave={() => { void saveCardEdits(); }}
                    onDiscard={discardCardEdits}
-                   onEditChange={(key, value) => setCardEdits((current) => (current ? { ...current, [key]: value } : current))}
+                   onEditChange={changeCardEdit}
                    onStartWithGreeting={(greetingIdx) => { void startWithGreeting(greetingIdx); }}
                    startingGreetingIndex={startingGreetingIdx}
                  />

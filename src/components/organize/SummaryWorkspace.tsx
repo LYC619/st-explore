@@ -25,6 +25,7 @@ import { getBranchLine } from '@/lib/archive-db';
 import { getAllSummaries } from '@/lib/summary-db';
 import type { ArchiveStory } from '@/types/archive';
 import { SUMMARY_KIND_LABELS, type SummaryItem, type SummarySurfaceKind } from '@/types/summary';
+import type { PendingStorySave } from '@/components/workspace/StorySaveBoundary';
 
 interface SummaryWorkspaceProps {
   story: ArchiveStory;
@@ -34,6 +35,7 @@ interface SummaryWorkspaceProps {
   initialTarget?: { type: 'record' | 'tree'; id: string };
   onKindChange: (kind: SummarySurfaceKind) => void;
   onJumpToFloor?: (floor: number, branchId?: string | null) => void;
+  pendingStorySave?: PendingStorySave;
 }
 
 const KINDS: SummarySurfaceKind[] = ['volume', 'diary', 'diy', 'mini'];
@@ -41,21 +43,44 @@ const KINDS: SummarySurfaceKind[] = ['volume', 'diary', 'diy', 'mini'];
 function SummaryRouteBlocker({
   hasDraft,
   skipRef,
+  pendingStorySave,
 }: {
   hasDraft: () => boolean;
   skipRef: React.MutableRefObject<boolean>;
+  pendingStorySave?: PendingStorySave;
 }) {
   useI18n();
+  const [saving, setSaving] = useState(false);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    const leavesStory = currentLocation.pathname !== nextLocation.pathname;
     if (skipRef.current) {
       skipRef.current = false;
-      return false;
+      return leavesStory && Boolean(pendingStorySave?.isPending());
     }
     if (currentLocation.pathname === nextLocation.pathname && currentLocation.search === nextLocation.search) {
       return false;
     }
-    return hasDraft();
+    return hasDraft() || (leavesStory && Boolean(pendingStorySave?.isPending()));
   });
+
+  const finishLeave = useCallback(async (discardConfirmed = false) => {
+    if (blocker.state !== 'blocked') return;
+    setSaving(true);
+    try {
+      await pendingStorySave?.flush();
+      if (!discardConfirmed && hasDraft()) return;
+      blocker.proceed();
+    } catch (error) {
+      blocker.reset();
+      pendingStorySave?.onError(error);
+    } finally {
+      setSaving(false);
+    }
+  }, [blocker, pendingStorySave, hasDraft]);
+
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !hasDraft()) void finishLeave();
+  }, [blocker.state, hasDraft, finishLeave]);
 
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -67,18 +92,18 @@ function SummaryRouteBlocker({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [hasDraft]);
 
-  if (blocker.state !== 'blocked') return null;
+  if (blocker.state !== 'blocked' || !hasDraft()) return null;
 
   return (
-    <AlertDialog open onOpenChange={(open) => { if (!open) blocker.reset(); }}>
+    <AlertDialog open onOpenChange={(open) => { if (!open && !saving) blocker.reset(); }}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{tr("放弃未保存的总结草稿？")}</AlertDialogTitle>
           <AlertDialogDescription>{tr("当前记录尚有未保存的修改，离开后无法恢复这些修改。")}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel autoFocus onClick={() => blocker.reset()}>{tr("继续编辑")}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => blocker.proceed()}>{tr("放弃草稿并离开")}</AlertDialogAction>
+          <AlertDialogCancel autoFocus disabled={saving} onClick={() => blocker.reset()}>{tr("继续编辑")}</AlertDialogCancel>
+          <AlertDialogAction disabled={saving} onClick={(event) => { event.preventDefault(); void finishLeave(true); }}>{saving ? tr("保存中…") : tr("放弃草稿并离开")}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -88,6 +113,7 @@ function SummaryRouteBlocker({
 function SafeSummaryRouteBlocker(props: {
   hasDraft: () => boolean;
   skipRef: React.MutableRefObject<boolean>;
+  pendingStorySave?: PendingStorySave;
 }) {
   const router = useContext(UNSAFE_DataRouterContext);
   return router ? <SummaryRouteBlocker {...props} /> : null;
@@ -101,6 +127,7 @@ export function SummaryWorkspace({
   initialTarget,
   onKindChange,
   onJumpToFloor,
+  pendingStorySave,
 }: SummaryWorkspaceProps) {
   useI18n();
   const [view, setView] = useState<'workshop' | 'gallery'>('workshop');
@@ -332,7 +359,7 @@ export function SummaryWorkspace({
         </div>
       </div>
 
-      <SafeSummaryRouteBlocker hasDraft={checkHasDraft} skipRef={skipRouteBlockRef} />
+      <SafeSummaryRouteBlocker hasDraft={checkHasDraft} skipRef={skipRouteBlockRef} pendingStorySave={pendingStorySave} />
 
       <AlertDialog open={pendingDiscard !== null} onOpenChange={(open) => { if (!open) setPendingDiscard(null); }}>
         <AlertDialogContent>

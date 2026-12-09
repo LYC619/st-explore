@@ -54,6 +54,7 @@ Markdown 头部是 `---` 包围的 `key: <JSON值>` 行，字符串保留引号�
 | 角色下 `.ste-control/portrait-journal/<operationId>.json` | `version:1`，operationId／characterId／status／beforeRows／afterRows／createdFiles／cleanupFiles／createdAt；可选 deletion。用于提交或回滚，未知版本保留并阻止有关写入，不是日志缓存 | `src/lib/portrait-journal.ts:9,84,138` |
 | `.ste/retained/<operationId>/manifest.json`、`files/<原相对路径>`、`committed.json` | 回收资料；manifest 的 `schema:1`，operationId／store／id／createdAt／deleteFiles／files，可选 recycleAfter；files 中记录 path／size／version 指纹。committed 保存 manifest 摘要。缺少完成标记按恢复规则处理 | `src/lib/vault/file-maintenance.ts:41,419,626,640` |
 | `.ste/moves/<operationId>/manifest.json`、`before`、`after`、`committed.json` | 移动事务 `schema:1`；operationId／from／to／before／after，版本指纹与目标内容必须一致；不能手改、按缓存删除 | `file-maintenance.ts:783,814,845` |
+| `.ste/finished-retentions/<operationId>/manifest.json`、`committed.json` | 回收文件已清空后，整份操作登记从 retained 原子移入此处，再依次清理；中断后只继续清理登记，不回滚已回收文件。只允许已核验的登记文件，未知内容继续保留。旧版忽略此目录，不改变库格式 | `file-maintenance.ts` 的 `tidyEmptyRetainedOperationsUnlocked/cleanFinishedRetention` |
 | `.ste/写回备份/<storyId>/*.jsonl` | 显式写回或恢复 ST 前保存的原文；故事 writebacks 保存关联信息。与来源及派生聊天分别对待，备份不是可重建缓存 | `src/lib/vault/st-writeback.ts:16,105,181` |
 | `资产/其他/SillyTavern/<kind>/<原相对路径>` | 导入时选择的其他资产原样副本；生成的身份清单 `personas.json` 为 `version:1`，必需 personas／personaDescriptions，可选 defaultPersona／personaSortOrder | `src/lib/vault/st-import.ts:518,1230,1252`；`other-assets.ts` |
 | `说明/SillyTavern 导入说明.md`、`SillyTavern 最近一次导入.json` | 每次导入更新；JSON 为 sourceRoot／importedAt／summary，无独立版本；中途取消仍记录实际结果 | `st-import.ts:1279` |
