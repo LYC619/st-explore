@@ -26,7 +26,47 @@ async function execute(command, args, { cwd, env, logPath } = {}) {
   return output.trim();
 }
 
-export async function packRelease(tag, { root = projectRoot, now = new Date(), collect = collectBuildInfo, execute: run = execute, portableOnly = false } = {}) {
+export async function updateWindowsDesktopShortcut(
+  targetPath,
+  {
+    shortcutName = 'ST Explorer.lnk',
+    description = 'ST Explorer',
+    desktopDir,
+    execute: run = execute,
+  } = {},
+) {
+  if (process.platform !== 'win32') return null;
+  const resolvedTarget = path.resolve(targetPath);
+  const workingDir = path.dirname(resolvedTarget);
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "$desktop = if ($env:STE_SHORTCUT_DIR) { $env:STE_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') }",
+    "if (-not $desktop) { throw '无法定位桌面目录' }",
+    "New-Item -ItemType Directory -Force -Path $desktop | Out-Null",
+    "$lnkPath = Join-Path $desktop $env:STE_SHORTCUT_NAME",
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$s = $ws.CreateShortcut($lnkPath)",
+    "$s.TargetPath = $env:STE_SHORTCUT_TARGET",
+    "$s.WorkingDirectory = $env:STE_SHORTCUT_WORKDIR",
+    "$s.IconLocation = ($env:STE_SHORTCUT_TARGET + ',0')",
+    "$s.Description = $env:STE_SHORTCUT_DESC",
+    "$s.Save()",
+    "Write-Output $lnkPath",
+  ].join('; ');
+  const shortcutPath = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    env: {
+      ...process.env,
+      STE_SHORTCUT_DIR: desktopDir ?? '',
+      STE_SHORTCUT_NAME: shortcutName,
+      STE_SHORTCUT_TARGET: resolvedTarget,
+      STE_SHORTCUT_WORKDIR: workingDir,
+      STE_SHORTCUT_DESC: description,
+    },
+  });
+  return shortcutPath || null;
+}
+
+export async function packRelease(tag, { root = projectRoot, now = new Date(), collect = collectBuildInfo, execute: run = execute, portableOnly = false, updateShortcut = null } = {}) {
   if (typeof tag !== 'string' || tag.length > 48 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tag)) throw new Error('标签只允许小写字母、数字及中间的短横线，最多48字符');
   root = path.resolve(root);
   const releaseRoot = path.join(root, 'release');
@@ -90,14 +130,24 @@ export async function packRelease(tag, { root = projectRoot, now = new Date(), c
       '## 本次体验更新', '', '<待填写本批次用户可感知的变化。>', '',
       '## 验证与待验收', '', '<待填写自动检查、独立原生检查及用户验收状态；关于页构建号须与 build-info.json 一致。>', '',
     ].join('\n'));
+    const portableArtifact = artifacts.find(item => item.kind === 'portable');
+    const desktopShortcut = updateShortcut && portableArtifact
+      ? await updateShortcut(path.join(directory, portableArtifact.file), {
+          version: buildInfo.version,
+          label,
+          directory,
+        })
+      : null;
     const completedAt = new Date().toISOString();
     const manifest = { schema: 1, status: 'packaged-not-run', label, startedAt, completedAt, buildInfo,
       dirtyScope: 'Only shipped source and build inputs listed in buildInfo.inputPaths; documentation, tests and reference files excluded.',
-      toolchains, buildSettings: { identifier: config.identifier, platform: 'windows-x64', codegenUnits: 256, bundle: portableOnly ? 'none' : 'nsis' }, artifacts };
+      toolchains, buildSettings: { identifier: config.identifier, platform: 'windows-x64', codegenUnits: 256, bundle: portableOnly ? 'none' : 'nsis' }, artifacts,
+      ...(desktopShortcut ? { desktopShortcut } : {}) };
     await writeFile(path.join(directory, 'build-manifest.json'), json(manifest), { flag: 'wx' });
     await writeFile(executionPath, json({ status: 'packaged-not-run', startedAt, completedAt }));
     console.log(`${portableOnly ? '免安装版' : '双包'}及构建清单已生成：${directory}`);
-    return { directory, manifest };
+    if (desktopShortcut) console.log(`桌面快捷方式已更新：${desktopShortcut}`);
+    return { directory, manifest, desktopShortcut };
   } catch (error) {
     await writeFile(executionPath, json({ status: 'failed', startedAt, failedAt: new Date().toISOString(), reason: error.message }));
     throw error;
@@ -108,7 +158,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('此打包入口目前仅支持 Windows x64');
   const cliArgs = process.argv.slice(2);
   const portableOnly = cliArgs.includes('--portable-only');
-  const positional = cliArgs.filter(arg => arg !== '--portable-only');
-  if (positional.length !== 1) throw new Error('Usage: npm run release:pack -- <标签> [--portable-only]');
-  await packRelease(positional[0], { portableOnly });
+  const skipDesktopShortcut = cliArgs.includes('--no-desktop-shortcut');
+  const positional = cliArgs.filter(arg => arg !== '--portable-only' && arg !== '--no-desktop-shortcut');
+  if (positional.length !== 1) throw new Error('Usage: npm run release:pack -- <标签> [--portable-only] [--no-desktop-shortcut]');
+  await packRelease(positional[0], {
+    portableOnly,
+    updateShortcut: skipDesktopShortcut
+      ? null
+      : (portablePath, { version, label }) => updateWindowsDesktopShortcut(portablePath, {
+          shortcutName: 'ST Explorer.lnk',
+          description: `ST Explorer ${version} (${label})`,
+        }),
+  });
 }

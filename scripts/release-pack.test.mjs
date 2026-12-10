@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { packRelease } from './release-pack.mjs';
+import { packRelease, updateWindowsDesktopShortcut } from './release-pack.mjs';
 
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), 'ste-pack-synthetic-'));
@@ -89,4 +89,46 @@ test('supports portableOnly mode with --no-bundle and records single portable ar
   assert.equal(manifest.artifacts[0].kind, 'portable');
   const bytes = await readFile(path.join(result.directory, manifest.artifacts[0].file));
   assert.equal(manifest.artifacts[0].sha256, createHash('sha256').update(bytes).digest('hex'));
+});
+
+test('updates shortcut hook with portable executable path and records it in manifest', async () => {
+  const root = await fixture();
+  const execute = async (_command, args, options) => {
+    if (!args.includes('build')) return 'synthetic-tool 1.0';
+    const receiptText = await readFile(options.env.STE_BUILD_INFO_FILE, 'utf8');
+    await mkdir(path.join(root, 'dist'), { recursive: true });
+    await writeFile(path.join(root, 'dist/build-info.json'), receiptText);
+    const target = options.env.CARGO_TARGET_DIR;
+    await mkdir(path.join(target, 'release'), { recursive: true });
+    await writeFile(path.join(target, 'release/STE.exe'), 'synthetic portable:' + receiptText.replace(/[\r\n]/g, ''));
+    return '';
+  };
+  let receivedTarget = '';
+  const fakeDesktop = path.join(root, 'synthetic-desktop');
+  const expectedLnk = path.join(fakeDesktop, 'ST Explorer.lnk');
+  const result = await packRelease('fixture', {
+    root,
+    now,
+    execute,
+    collect: () => info,
+    portableOnly: true,
+    updateShortcut: async (targetPath) => {
+      receivedTarget = targetPath;
+      return expectedLnk;
+    },
+  });
+  assert.equal(receivedTarget, path.join(result.directory, `STE-0.9.9-${outputName}-portable.exe`));
+  assert.equal(result.desktopShortcut, expectedLnk);
+  const manifest = JSON.parse(await readFile(path.join(result.directory, 'build-manifest.json'), 'utf8'));
+  assert.equal(manifest.desktopShortcut, expectedLnk);
+
+  if (process.platform === 'win32') {
+    const created = await updateWindowsDesktopShortcut(receivedTarget, {
+      desktopDir: fakeDesktop,
+      shortcutName: 'ST Explorer.lnk',
+      description: 'Synthetic ST Explorer test',
+    });
+    assert.equal(created, expectedLnk);
+    assert.ok((await readdir(fakeDesktop)).includes('ST Explorer.lnk'));
+  }
 });
