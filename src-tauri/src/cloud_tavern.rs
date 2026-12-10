@@ -35,12 +35,16 @@ struct HubInner {
     last_capsule_at: Option<Instant>,
 }
 
+struct ScopedHttpSession {
+    scope: HttpScope,
+    client: reqwest::Client,
+}
+
 #[derive(Clone, Default)]
 pub struct CloudTavernHub {
     inner: Arc<Mutex<HubInner>>,
-    http_clients: Arc<Mutex<HashMap<String, reqwest::Client>>>,
-    /// STE-SEC-01：每个 connection_id 首次请求时绑定 origin + base_path，之后不可改，只能 reset 后重绑（reset 会同时清掉 Cookie）
-    http_scopes: Arc<Mutex<HashMap<String, HttpScope>>>,
+    /// STE-SEC-01：每个 connection_id 绑定唯一 origin + base_path 与独立 Cookie 会话池，reset 时原子清空
+    http_sessions: Arc<Mutex<HashMap<String, ScopedHttpSession>>>,
     seq: Arc<AtomicU64>,
 }
 
@@ -137,12 +141,12 @@ pub fn url_matches_base_scope(
 }
 
 const MAX_CLOUD_REDIRECTS: usize = 5;
-/// 前端不得自带的请求头：Cookie 由后端 cookie_store 管，Origin 由后端统一写，Host/Authorization 防伪造
+/// 前端不得自带的请求头：Cookie 由后端 cookie_store 管，Origin 由后端统一写，Host/Proxy-Authorization 防伪造。
+/// Authorization 在配置了 Basic Auth 时由 basic_auth 字段接管，未配 Basic Auth 时允许用户在自定义请求头里传入反代 Bearer 令牌。
 const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
     "cookie",
     "cookie2",
     "host",
-    "authorization",
     "proxy-authorization",
     "origin",
 ];
@@ -175,6 +179,21 @@ fn is_forbidden_request_header(name: &str) -> bool {
     FORBIDDEN_REQUEST_HEADERS
         .iter()
         .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+}
+
+fn should_skip_request_header(name: &str, has_basic_auth: bool) -> bool {
+    is_forbidden_request_header(name)
+        || (has_basic_auth && name.trim().eq_ignore_ascii_case("authorization"))
+}
+
+fn format_cloud_send_error(detail: &str, is_redirect: bool) -> String {
+    if let Some(pos) = detail.find("STE_CLOUD_REDIRECT_SCOPE:") {
+        return detail[pos..].to_string();
+    }
+    if is_redirect {
+        return format!("STE_CLOUD_REDIRECT_SCOPE:云酒馆发生了超出连接范围的重定向: {detail}");
+    }
+    format!("STE_CLOUD_NETWORK:连接云酒馆失败: {detail}")
 }
 
 fn is_stripped_response_header(name: &str) -> bool {
@@ -361,28 +380,20 @@ impl CloudTavernHub {
         }
     }
 
-    fn bind_http_scope(&self, connection_id: &str, scope: HttpScope) -> Result<HttpScope, String> {
+    fn scoped_http_client_for(
+        &self,
+        connection_id: &str,
+        scope: HttpScope,
+    ) -> Result<(HttpScope, reqwest::Client), String> {
         let mut guard = self
-            .http_scopes
+            .http_sessions
             .lock()
-            .map_err(|_| "云酒馆 HTTP 范围锁异常".to_string())?;
+            .map_err(|_| "云酒馆 HTTP 会话锁异常".to_string())?;
         if let Some(existing) = guard.get(connection_id) {
-            if *existing != scope {
+            if existing.scope != scope {
                 return Err("STE_CLOUD_SCOPE:该连接已绑定另一个云酒馆地址，请先重置连接会话".into());
             }
-            return Ok(existing.clone());
-        }
-        guard.insert(connection_id.to_string(), scope.clone());
-        Ok(scope)
-    }
-
-    fn http_client_for(&self, connection_id: &str, scope: &HttpScope) -> Result<reqwest::Client, String> {
-        let mut guard = self
-            .http_clients
-            .lock()
-            .map_err(|_| "云酒馆 HTTP 客户端锁异常".to_string())?;
-        if let Some(existing) = guard.get(connection_id) {
-            return Ok(existing.clone());
+            return Ok((existing.scope.clone(), existing.client.clone()));
         }
         let redirect_scope = scope.clone();
         let policy = reqwest::redirect::Policy::custom(move |attempt| {
@@ -391,7 +402,7 @@ impl CloudTavernHub {
                 attempt.follow()
             } else {
                 attempt.error(format!(
-                    "STE_CLOUD_SCOPE:云酒馆重定向超出允许范围或次数过多: {}",
+                    "STE_CLOUD_REDIRECT_SCOPE:云酒馆重定向超出允许范围或次数过多: {}",
                     redact_url_for_error(&target)
                 ))
             }
@@ -403,15 +414,18 @@ impl CloudTavernHub {
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| format!("初始化云酒馆网络连接失败: {e}"))?;
-        guard.insert(connection_id.to_string(), client.clone());
-        Ok(client)
+        guard.insert(
+            connection_id.to_string(),
+            ScopedHttpSession {
+                scope: scope.clone(),
+                client: client.clone(),
+            },
+        );
+        Ok((scope, client))
     }
 
     pub fn reset_http_client(&self, connection_id: &str) {
-        if let Ok(mut guard) = self.http_clients.lock() {
-            guard.remove(connection_id);
-        }
-        if let Ok(mut guard) = self.http_scopes.lock() {
+        if let Ok(mut guard) = self.http_sessions.lock() {
             guard.remove(connection_id);
         }
     }
@@ -841,34 +855,37 @@ pub async fn cloud_tavern_http_request(
             .as_deref()
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "STE_CLOUD_SCOPE:云酒馆请求缺少连接地址".to_string())?;
-        let scope = hub.bind_http_scope(&options.connection_id, http_scope_from_base_url(base_url)?)?;
         let parsed_target = reqwest::Url::parse(options.url.trim())
             .map_err(|_| "云酒馆请求地址格式不正确".to_string())?;
         if parsed_target.scheme() != "http" && parsed_target.scheme() != "https" {
             return Err("仅支持 http 或 https 协议".into());
         }
+        let (scope, client) =
+            hub.scoped_http_client_for(&options.connection_id, http_scope_from_base_url(base_url)?)?;
         if !url_in_http_scope(options.url.trim(), &scope) {
             return Err("STE_CLOUD_SCOPE:请求地址超出该云酒馆连接允许的范围".into());
         }
-
-        let client = hub.http_client_for(&options.connection_id, &scope)?;
         let method = match options.method.to_ascii_uppercase().as_str() {
             "GET" => reqwest::Method::GET,
             "POST" => reqwest::Method::POST,
             other => return Err(format!("不支持的云酒馆请求方法: {other}")),
         };
 
+        let basic_auth = options
+            .basic_auth
+            .as_deref()
+            .filter(|v| v.starts_with("Basic "));
         let mut req = client.request(method.clone(), parsed_target);
         if let Some(hdrs) = &options.headers {
             for (k, v) in hdrs {
-                if is_forbidden_request_header(k) {
+                if should_skip_request_header(k, basic_auth.is_some()) {
                     continue;
                 }
                 req = req.header(k.as_str(), v.as_str());
             }
         }
         req = req.header("Origin", scope.origin.clone());
-        if let Some(auth) = options.basic_auth.as_deref().filter(|v| v.starts_with("Basic ")) {
+        if let Some(auth) = basic_auth {
             req = req.header("Authorization", auth);
         }
         if method == reqwest::Method::POST {
@@ -877,10 +894,10 @@ pub async fn cloud_tavern_http_request(
             }
         }
 
-        let mut res = req
-            .send()
-            .await
-            .map_err(|e| format!("STE_CLOUD_NETWORK:连接云酒馆失败: {}", e.without_url()))?;
+        let mut res = req.send().await.map_err(|e| {
+            let is_redirect = e.is_redirect();
+            format_cloud_send_error(&e.without_url().to_string(), is_redirect)
+        })?;
 
         if let Some(len) = res.content_length() {
             if len > MAX_CLOUD_HTTP_BYTES {
@@ -1119,11 +1136,11 @@ mod tests {
         let hub = CloudTavernHub::default();
         let a = http_scope_from_base_url("https://a.example.com/st").unwrap();
         let evil = http_scope_from_base_url("http://127.0.0.1:9000").unwrap();
-        assert_eq!(hub.bind_http_scope("conn", a.clone()).unwrap(), a);
-        assert_eq!(hub.bind_http_scope("conn", a.clone()).unwrap(), a);
-        assert!(hub.bind_http_scope("conn", evil.clone()).unwrap_err().starts_with("STE_CLOUD_SCOPE:"));
+        assert_eq!(hub.scoped_http_client_for("conn", a.clone()).unwrap().0, a);
+        assert_eq!(hub.scoped_http_client_for("conn", a.clone()).unwrap().0, a);
+        assert!(hub.scoped_http_client_for("conn", evil.clone()).unwrap_err().starts_with("STE_CLOUD_SCOPE:"));
         hub.reset_http_client("conn");
-        assert_eq!(hub.bind_http_scope("conn", evil.clone()).unwrap(), evil);
+        assert_eq!(hub.scoped_http_client_for("conn", evil.clone()).unwrap().0, evil);
     }
 
     #[test]
@@ -1134,15 +1151,28 @@ mod tests {
         assert!(!redirect_allowed("http://127.0.0.1/", 1, &scope));
         assert!(!redirect_allowed("https://tavern.example.com/other", 1, &scope));
         assert!(!redirect_allowed("https://tavern.example.com/st/loop", MAX_CLOUD_REDIRECTS + 1, &scope));
+        let redirect_err = format_cloud_send_error(
+            "error following redirect: STE_CLOUD_REDIRECT_SCOPE:云酒馆重定向超出允许范围或次数过多: https://sso.example.com/login",
+            true,
+        );
+        assert!(redirect_err.starts_with("STE_CLOUD_REDIRECT_SCOPE:"));
+        let net_err = format_cloud_send_error("connection refused", false);
+        assert!(net_err.starts_with("STE_CLOUD_NETWORK:"));
     }
 
     #[test]
     fn sensitive_request_headers_filtered_and_set_cookie_stripped() {
-        for name in ["cookie", "Cookie", "HOST", "Authorization", "origin", " Origin ", "proxy-authorization", "cookie2"] {
+        for name in ["cookie", "Cookie", "HOST", "origin", " Origin ", "proxy-authorization", "cookie2"] {
             assert!(is_forbidden_request_header(name), "{name}");
+            assert!(should_skip_request_header(name, false), "{name}");
+            assert!(should_skip_request_header(name, true), "{name}");
         }
+        // 未配 Basic Auth 时放行用户自定义反代 Authorization（如 Bearer）；配了 Basic Auth 时避免冲突
+        assert!(!should_skip_request_header("Authorization", false));
+        assert!(should_skip_request_header("Authorization", true));
         for name in ["content-type", "accept", "x-csrf-token"] {
-            assert!(!is_forbidden_request_header(name), "{name}");
+            assert!(!should_skip_request_header(name, false), "{name}");
+            assert!(!should_skip_request_header(name, true), "{name}");
         }
         assert!(is_stripped_response_header("set-cookie"));
         assert!(is_stripped_response_header("Set-Cookie"));

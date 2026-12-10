@@ -252,6 +252,21 @@ export function createSTCloudClient(options: STCloudClientOptions): STCloudClien
           connectionId,
         });
       }
+      if (errMsg.includes('STE_CLOUD_REDIRECT_SCOPE:')) {
+        throw new STCloudException({
+          code: 'auth-required',
+          message: tr("云酒馆发生了跨域或登录页跳转（如安全验证、网关登录或 http/https 切换），请核对网址协议或打开实机窗口完成登录"),
+          connectionId,
+          needsCompanionWindow: true,
+        });
+      }
+      if (errMsg.includes('STE_CLOUD_SCOPE:')) {
+        throw new STCloudException({
+          code: 'invalid-url',
+          message: tr("云酒馆连接地址已变更或超出当前连接范围，请在设置里重新保存该连接后再试"),
+          connectionId,
+        });
+      }
       if (errMsg.includes('STE_COMPANION_ORIGIN_MISMATCH:')) {
         throw new STCloudException({
           code: 'auth-required',

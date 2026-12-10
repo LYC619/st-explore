@@ -16,6 +16,16 @@
     "dialog:allow-open",
     { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }, { "url": "http://*" }] },
     { "identifier": "http:default", "allow": [{ "url": "http://*:*" }, { "url": "https://*:*" }],
-      "deny": [{ "url": "http://169.254.169.254" }, { "url": "http://169.254.169.254/*" }, { "url": "http://169.254.169.254:*" }, { "url": "http://[fd00:ec2::254]/*" }, { "url": "http://metadata.google.internal/*" }] }
+      "deny": [
+        { "url": "http://169.254.169.254" },
+        { "url": "http://169.254.169.254/*" },
+        { "url": "http://169.254.169.254:*" },
+        { "url": "http://169.254.169.254:*/*" },
+        { "url": "https://169.254.169.254/*" },
+        { "url": "http://[fd00:ec2::254]" },
+        { "url": "http://[fd00:ec2::254]/*" },
+        { "url": "http://metadata.google.internal" },
+        { "url": "http://metadata.google.internal/*" }
+      ] }
   ]
 }

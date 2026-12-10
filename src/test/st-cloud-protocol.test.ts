@@ -399,4 +399,34 @@ describe('st-cloud 连接管理、原版协议直连与增量追更/推回', () 
     await client.pushPreset('剧场文风预设', presets[0].preset);
     expect(server.savedPresets.has('剧场文风预设')).toBe(true);
   });
+
+  it('classifies redirect scope and bound scope errors instead of collapsing them to offline', async () => {
+    const redirectClient = createSTCloudClient({
+      connectionId: 'conn_redirect',
+      transport: {
+        mode: 'direct-http',
+        async request() {
+          throw new Error('STE_CLOUD_REDIRECT_SCOPE:云酒馆重定向超出允许范围或次数过多: https://sso.example.com/login');
+        },
+      },
+    });
+    await expect(redirectClient.probe()).rejects.toMatchObject({
+      code: 'auth-required',
+      needsCompanionWindow: true,
+    });
+
+    const scopeClient = createSTCloudClient({
+      connectionId: 'conn_scope',
+      transport: {
+        mode: 'direct-http',
+        async request() {
+          throw new Error('STE_CLOUD_SCOPE:该连接已绑定另一个云酒馆地址，请先重置连接会话');
+        },
+      },
+    });
+    await expect(scopeClient.probe()).rejects.toMatchObject({
+      code: 'invalid-url',
+      needsCompanionWindow: false,
+    });
+  });
 });

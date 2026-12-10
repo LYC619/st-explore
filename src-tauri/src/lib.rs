@@ -451,8 +451,9 @@ fn rename_impl(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-/// STE-SEC-03：库控制目录只允许后端内部逻辑访问。
-/// Windows 文件名不区分大小写，且会忽略结尾的 `.` 和空格，所以这里也一并归一。
+/// STE-SEC-03：禁止整体重命名/搬动库根目录下的 `.ste-control`，并阻止绝对路径写接口触碰控制目录。
+/// 子路径（如 `.ste-control/character-saves/`、`story-packages/`、`index/`）由前端库逻辑通过受控接口维护。
+/// Windows 文件名不区分大小写，且会忽略结尾的 `.` 和空格，所以这里一并归一。
 const CONTROL_DIR_NAME: &str = ".ste-control";
 
 fn is_control_dir_name(segment: &str) -> bool {
@@ -461,12 +462,9 @@ fn is_control_dir_name(segment: &str) -> bool {
         .eq_ignore_ascii_case(CONTROL_DIR_NAME)
 }
 
-fn reject_control_dir_relative(relative: &str) -> Result<(), String> {
-    let first = relative.split('/').next().unwrap_or("");
-    if is_control_dir_name(first) {
-        return Err(fs_mutation_error("unsafe-path", Path::new(relative), "库控制目录 .ste-control 只能由程序内部访问"));
-    }
-    Ok(())
+fn is_control_dir_root_path(relative: &str) -> bool {
+    let trimmed = relative.trim_end_matches('/');
+    !trimmed.contains('/') && is_control_dir_name(trimmed)
 }
 
 fn reject_control_dir_absolute(path: &Path) -> Result<(), String> {
@@ -475,7 +473,7 @@ fn reject_control_dir_absolute(path: &Path) -> Result<(), String> {
         _ => false,
     });
     if hit {
-        return Err(fs_mutation_error("unsafe-path", path, "库控制目录 .ste-control 只能由程序内部访问"));
+        return Err(fs_mutation_error("unsafe-path", path, "不能通过绝对写接口修改库控制目录 .ste-control"));
     }
     Ok(())
 }
@@ -737,7 +735,6 @@ fn authorized_mutation_path(
     if relative.is_empty() {
         return Err(fs_mutation_error("unsafe-path", Path::new(relative), "file path required"));
     }
-    reject_control_dir_relative(relative)?;
     let canonical = roots
         .resolve_root(root)
         .map_err(|error| fs_mutation_error("unsafe-path", Path::new(root), error))?;
@@ -747,7 +744,6 @@ fn authorized_mutation_path(
 }
 
 fn authorized_writable_path(roots: &AuthorizedRoots, root: &str, relative: &str) -> Result<PathBuf, String> {
-    reject_control_dir_relative(relative)?;
     let target = authorized_rooted_path(roots, root, relative)?;
     roots.ensure_writable(&target)?;
     Ok(target)
@@ -1423,8 +1419,9 @@ async fn vault_rename(
     let roots = roots.inner().clone();
     let diag_path = from.clone();
     run_blocking_cmd("vault_rename", Some(diag_path), move || {
-        if from.is_empty() || to.is_empty() { return Err("不能移动库根".into()); }
-        // .ste-control 及其子路径由 authorized_writable_path 统一拦截（STE-SEC-03）
+        if from.is_empty() || to.is_empty() || is_control_dir_root_path(&from) || is_control_dir_root_path(&to) {
+            return Err("不能移动库根或库控制目录".into());
+        }
         rename_impl(
             &authorized_writable_path(&roots, &root, &from)?,
             &authorized_writable_path(&roots, &root, &to)?,
@@ -2029,17 +2026,37 @@ mod tests {
     }
 
     #[test]
-    fn control_dir_and_subpaths_rejected_for_mutations() {
-        for bad in [".ste-control", ".ste-control/lease.json", ".STE-CONTROL/journal/x", ".ste-control./x", ".ste-control  /x", ".Ste-Control. ./a/b"] {
-            let error = reject_control_dir_relative(bad).unwrap_err();
-            assert_eq!(mutation_code(&error), "unsafe-path", "{bad}");
+    fn control_dir_subpaths_allowed_for_vault_ops_while_root_rename_and_abs_write_rejected() {
+        let root = temp_root("control-ops");
+        let roots = AuthorizedRoots::default();
+        roots.authorize_persistent(&root).unwrap();
+        let root_str = root.to_str().unwrap();
+
+        // 前端维护的事务、故事包与索引缓存子路径必须可写可删
+        for relative in [
+            ".ste-control/character-saves/op-1/manifest.json",
+            ".ste-control/story-packages/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/story",
+            ".ste-control/index/story-summaries-v2.json",
+        ] {
+            let writable = authorized_writable_path(&roots, root_str, relative).unwrap();
+            let mutable = authorized_mutation_path(&roots, root_str, relative).unwrap();
+            assert_eq!(writable, mutable);
         }
-        for ok in ["notes/.ste-control", ".ste-controller/x", "ste-control/x", "角色/档案.json"] {
-            assert!(reject_control_dir_relative(ok).is_ok(), "{ok}");
+        // character-save 清理空控制目录必须允许
+        assert!(authorized_writable_path(&roots, root_str, ".ste-control").is_ok());
+
+        // 整体重命名 .ste-control 根目录（含大小写与尾随点/空格别名）必须拦截
+        for bad_root in [".ste-control", ".STE-CONTROL", ".ste-control.", ".ste-control  ", ".Ste-Control. .", ".ste-control/"] {
+            assert!(is_control_dir_root_path(bad_root), "{bad_root}");
         }
-        let root = temp_root("control-abs");
+        for allowed in [".ste-control/story-packages/abc/story", ".ste-controller", "notes/.ste-control", "角色/档案.json"] {
+            assert!(!is_control_dir_root_path(allowed), "{allowed}");
+        }
+
+        // 绝对写接口（导出/写回）不允许落进任何 .ste-control 目录
         assert!(reject_control_dir_absolute(&root.join(".STE-CONTROL.").join("lease")).is_err());
         assert!(reject_control_dir_absolute(&root.join("export").join("pack.zip")).is_ok());
+        drop(roots);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2064,6 +2081,24 @@ mod tests {
     #[test]
     fn rename_rejects_link_source() {
         let root = temp_root("rename-link-src");
+        #[cfg(windows)]
+        {
+            // Windows 联接点无需管理员权限，确保在普通测试环境下也会实际执行断言
+            let target_dir = root.join("real-dir");
+            fs::create_dir(&target_dir).unwrap();
+            let junction = root.join("junction-dir");
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target_dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "mklink /J failed");
+            let error = rename_impl(&junction, &root.join("moved-dir")).unwrap_err();
+            assert_eq!(mutation_code(&error), "unsafe-path");
+            assert!(!root.join("moved-dir").exists());
+            let _ = fs::remove_dir(&junction);
+        }
         let real = root.join("real.txt");
         fs::write(&real, "x").unwrap();
         let link = root.join("link.txt");
@@ -2083,6 +2118,22 @@ mod tests {
     fn absolute_write_target_rejects_link_or_reparse_file() {
         let root = temp_root("abs-write-link");
         let roots = AuthorizedRoots::default();
+        #[cfg(windows)]
+        {
+            let target_dir = root.join("real-dir");
+            fs::create_dir(&target_dir).unwrap();
+            let junction = root.join("pack-link");
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction)
+                .arg(&target_dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "mklink /J failed");
+            let error = authorized_absolute_target(&roots, junction.to_str().unwrap()).unwrap_err();
+            assert!(error.contains("符号链接") || error.contains("重解析点") || error.contains("链接"), "{error}");
+            let _ = fs::remove_dir(&junction);
+        }
         let real = root.join("real.zip");
         fs::write(&real, "x").unwrap();
         let link = root.join("pack.zip");

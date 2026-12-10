@@ -2311,6 +2311,8 @@
   "例如：只关注角色关系变化；或：重点整理地点设定": "For example: Focus on relationship changes, or organize location details",
   "例如：OpenAI / 中转站 A / 本地 Ollama": "For example: OpenAI / Proxy A / Local Ollama",
   "连不上云酒馆网址，请检查网络连接或确认云酒馆是否已启动": "Could not reach Cloud Tavern—check your network or make sure the server is running",
+  "云酒馆发生了跨域或登录页跳转（如安全验证、网关登录或 http/https 切换），请核对网址协议或打开实机窗口完成登录": "Cloud Tavern redirected to another site or login page (such as a security check, gateway login, or http/https switch). Check the URL scheme or open the live window to sign in",
+  "云酒馆连接地址已变更或超出当前连接范围，请在设置里重新保存该连接后再试": "This Cloud Tavern URL changed or fell outside the connection's scope. Re-save the connection in Settings and try again",
   "连接 SillyTavern 目录与接口": "Connect SillyTavern folder and API",
   "连接测试未通过": "Connection test did not pass",
   "连接成功，但该账号下目前还没有角色卡、世界书、预设或全局正则。": "Connected, but this account has no character cards, Lorebooks, presets, or global regexes yet.",
