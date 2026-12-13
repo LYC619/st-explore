@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, Cloud, ExternalLink, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { isTauri } from '@/lib/runtime';
+import { isCapacitor, isTauri } from '@/lib/runtime';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,6 +45,7 @@ export function CloudSTConnectionDialog({
   useI18n();
   const { toast } = useToast();
   const desktop = isTauri();
+  const canOpenWindow = desktop || isCapacitor();
 
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -144,16 +145,18 @@ export function CloudSTConnectionDialog({
     setBusy(openWindowAfter ? 'window' : 'save');
     try {
       const saved = await persistCurrentForm();
-      if (openWindowAfter && desktop) {
+      if (openWindowAfter && canOpenWindow) {
         await openCloudCompanionWindow(saved);
         toast({
-          title: tr("已打开云酒馆实机窗口"),
-          description: tr("若页面出现安全验证框或登录页，在窗口里点一下即可；登录状态会自动保留。"),
+          title: desktop ? tr("已打开云酒馆实机窗口") : tr("正在极速打开云酒馆"),
+          description: desktop
+            ? tr("若页面出现安全验证框或登录页，在窗口里点一下即可；登录状态会自动保留。")
+            : tr("首次正在把界面文件存到本机，之后切 Wi-Fi 也能秒开。"),
         });
       } else {
         toast({ title: tr("云酒馆连接已保存") });
       }
-      onSaved?.(saved, openWindowAfter && desktop);
+      onSaved?.(saved, openWindowAfter && canOpenWindow);
       onOpenChange(false);
     } catch (error) {
       toast({
@@ -382,15 +385,19 @@ export function CloudSTConnectionDialog({
         </div>
 
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
-          <Button type="button" variant="outline" size="sm" onClick={handleTest} disabled={actionsDisabled}>
-            {(busy === 'test' || credsLoading) && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-            {tr("测试连通")}
-          </Button>
+          {desktop ? (
+            <Button type="button" variant="outline" size="sm" onClick={handleTest} disabled={actionsDisabled}>
+              {(busy === 'test' || credsLoading) && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              {tr("测试连通")}
+            </Button>
+          ) : (
+            <span />
+          )}
           <div className="flex flex-wrap items-center gap-2">
-            {desktop && (
+            {canOpenWindow && (
               <Button type="button" variant="secondary" size="sm" onClick={() => void handleSave(true)} disabled={actionsDisabled}>
                 {busy === 'window' ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="mr-1.5 h-3.5 w-3.5" />}
-                {tr("保存并打开实机窗口")}
+                {desktop ? tr("保存并打开实机窗口") : tr("保存并极速打开")}
               </Button>
             )}
             <Button type="button" size="sm" onClick={() => void handleSave(false)} disabled={actionsDisabled}>

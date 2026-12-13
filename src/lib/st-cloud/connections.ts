@@ -1,5 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isCapacitor } from '@/lib/runtime';
 import { getAppConfig, isTauri, setAppConfig, setAppConfigBatch } from '@/lib/vault/tauri-fs';
+import {
+  deleteAndroidCloudCredentials,
+  loadAndroidCloudConnections,
+  loadAndroidCloudCredentials,
+  saveAndroidCloudConnections,
+  saveAndroidCloudCredentials,
+} from './capacitor-plugin';
 import { validateCloudBaseUrl } from './source-path';
 import type { STCloudConnection, STCloudCredentials, STCloudCustomHeader } from './types';
 
@@ -102,6 +110,12 @@ async function resetNativeHttpSessionIfTauri(connectionId: string): Promise<void
 }
 
 async function readStoredConnections(): Promise<STCloudConnection[]> {
+  if (isCapacitor()) {
+    const res = await loadAndroidCloudConnections();
+    const raw = res?.connections;
+    if (!Array.isArray(raw)) return [];
+    return raw.map(sanitizeConnection).filter((item): item is STCloudConnection => item !== null);
+  }
   if (!canUseNativeConfig()) return memoryStore.connections.map(item => ({ ...item }));
   const raw = await getAppConfig<unknown>(ST_CLOUD_CONNECTIONS_KEY);
   if (!Array.isArray(raw)) return [];
@@ -109,12 +123,20 @@ async function readStoredConnections(): Promise<STCloudConnection[]> {
 }
 
 async function readStoredActiveId(): Promise<string | null> {
+  if (isCapacitor()) {
+    const res = await loadAndroidCloudConnections();
+    const raw = res?.activeId;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  }
   if (!canUseNativeConfig()) return memoryStore.activeId;
   const raw = await getAppConfig<unknown>(ST_CLOUD_ACTIVE_ID_KEY);
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
 async function readStoredCredentialsMap(): Promise<Record<string, STCloudCredentials>> {
+  if (isCapacitor()) {
+    return {};
+  }
   if (!canUseNativeConfig()) {
     return Object.fromEntries(
       Object.entries(memoryStore.credentials).map(([id, cred]) => [id, sanitizeCredentials(cred)]),
@@ -135,7 +157,9 @@ async function persistCloudBundle(
   activeId: string | null,
   nextCredentialsMap?: Record<string, STCloudCredentials>,
 ): Promise<void> {
-  if (!canUseNativeConfig()) {
+  if (isCapacitor()) {
+    await saveAndroidCloudConnections(list, activeId);
+  } else if (!canUseNativeConfig()) {
     memoryStore.connections = list.map(item => ({ ...item }));
     memoryStore.activeId = activeId;
     if (nextCredentialsMap !== undefined) {
@@ -207,6 +231,10 @@ export async function getCloudConnectionById(connectionId: string): Promise<STCl
 
 export async function getCloudCredentials(connectionId: string): Promise<STCloudCredentials> {
   await writeChain;
+  if (isCapacitor()) {
+    const raw = await loadAndroidCloudCredentials(connectionId);
+    return sanitizeCredentials(raw);
+  }
   const map = await readStoredCredentialsMap();
   return sanitizeCredentials(map[connectionId]);
 }
@@ -251,7 +279,7 @@ export async function saveCloudConnection(input: UpsertCloudConnectionInput): Pr
       : record.id;
 
     let nextCreds: Record<string, STCloudCredentials> | undefined;
-    if (input.credentials !== undefined && credentialsMap) {
+    if (input.credentials !== undefined && !isCapacitor() && credentialsMap) {
       const cleanCreds = sanitizeCredentials(input.credentials);
       nextCreds = { ...credentialsMap };
       if (Object.keys(cleanCreds).length > 0) nextCreds[id] = cleanCreds;
@@ -259,6 +287,14 @@ export async function saveCloudConnection(input: UpsertCloudConnectionInput): Pr
     }
 
     await persistCloudBundle(nextList, nextActive, nextCreds);
+    if (isCapacitor() && input.credentials !== undefined) {
+      const cleanCreds = sanitizeCredentials(input.credentials);
+      if (Object.keys(cleanCreds).length > 0) {
+        await saveAndroidCloudCredentials(id, cleanCreds);
+      } else {
+        await deleteAndroidCloudCredentials(id);
+      }
+    }
     if (input.credentials !== undefined || (existing && existing.baseUrl !== record.baseUrl)) {
       await resetNativeHttpSessionIfTauri(id);
     }
@@ -290,6 +326,9 @@ export async function removeCloudConnection(connectionId: string): Promise<void>
     const nextCreds = { ...credentialsMap };
     delete nextCreds[connectionId];
     await persistCloudBundle(nextList, nextActive, nextCreds);
+    if (isCapacitor()) {
+      await deleteAndroidCloudCredentials(connectionId);
+    }
     await resetNativeHttpSessionIfTauri(connectionId);
     emitChanged();
   });

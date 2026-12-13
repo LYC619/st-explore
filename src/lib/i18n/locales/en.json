@@ -5303,5 +5303,21 @@
   "UID 必须是非负安全整数": "UID must be a non-negative safe integer",
   "UID 降序": "UID descending",
   "UID 升序": "UID ascending",
-  "User 用户名（你）": "User name (you)"
+  "User 用户名（你）": "User name (you)",
+  "读取云酒馆连接失败": "Could not load Cloud Tavern connections",
+  "正在极速打开「{{name}}」": "Opening \"{{name}}\" in fast companion mode",
+  "首次正在把界面文件存到本机，之后切 Wi-Fi 也能秒开。": "Saving interface assets locally on first load so future Wi-Fi opens stay instant.",
+  "已清理「{{name}}」的本机界面缓存": "Cleared local interface cache for \"{{name}}\"",
+  "下次打开时会重新拉取最新界面文件并存到本机。": "Fresh interface files will be cached locally the next time you open it.",
+  "清理界面缓存失败": "Could not clear interface cache",
+  "手机端支持「极速伴侣窗口」：首次自动把云酒馆界面文件永久存到本机，弱网自动重试，之后切 Wi-Fi 也能次次秒开。": "Android supports the Fast Companion Window: interface files are cached locally on first load with weak-network retries so future Wi-Fi opens stay instant.",
+  "网页版暂不支持直连远程酒馆，请使用桌面客户端或 Android 客户端，或在酒馆内导出 ZIP 备份包与单文件导入。": "The web app cannot connect directly to a remote SillyTavern. Use the desktop or Android app, or import ZIP backups and individual files.",
+  "已缓存 {{count}} 个界面文件 · {{size}}": "{{count}} interface files cached · {{size}}",
+  "尚未缓存界面文件，首次打开时会自动存到本机": "No interface files cached yet—they will be saved locally on first open",
+  "极速打开云酒馆": "Fast open Cloud Tavern",
+  "清理缓存": "Clear cache",
+  "正在极速打开云酒馆": "Opening Cloud Tavern in fast mode",
+  "保存并极速打开": "Save & fast open",
+  "独立实机伴侣窗口仅在桌面客户端或 Android 客户端可用": "The standalone companion window is only available in the desktop or Android app",
+  "读取本机界面缓存状态失败": "Could not read local interface cache status"
 }

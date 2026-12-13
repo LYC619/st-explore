@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getLocale, tr } from '@/lib/i18n';
-import { isTauri } from '@/lib/runtime';
+import { isCapacitor, isTauri } from '@/lib/runtime';
 import { bytesToBase64 } from '@/lib/utils';
+import { openAndroidCloudCompanion } from './capacitor-plugin';
 import { getCloudConnectionById, getCloudCredentials } from './connections';
 import { createSTCloudClient, type STCloudClient } from './protocol';
 import { requireValidCloudBaseUrl } from './source-path';
@@ -39,9 +40,19 @@ const IDLE_STATUS: STCloudCompanionStatus = {
   currentFloors: 0,
 };
 
-/** 云酒馆直连与实机伴侣窗口仅对具备本机安全凭据存储和原生 HTTP 通道的桌面客户端开放 */
-export function canUseCloudTavern(): boolean {
+/** 云酒馆直连同步仅对具备原生 HTTP 通道的桌面客户端开放 */
+export function canUseCloudDirectSync(): boolean {
   return isTauri();
+}
+
+/** 云酒馆独立伴侣窗口在桌面客户端与 Android 客户端均可用 */
+export function canUseCloudCompanionWindow(): boolean {
+  return isTauri() || isCapacitor();
+}
+
+/** 云酒馆直连能力（保持既有调用点语义，等价于 canUseCloudDirectSync） */
+export function canUseCloudTavern(): boolean {
+  return canUseCloudDirectSync();
 }
 
 function encodeBasicAuthHeader(username: string, password: string): string {
@@ -196,8 +207,17 @@ export function assertCompanionSafeForPush(
 }
 
 export async function openCloudCompanionWindow(connection: STCloudConnection): Promise<STCloudCompanionStatus> {
+  if (isCapacitor()) {
+    const res = await openAndroidCloudCompanion(connection);
+    return {
+      ...IDLE_STATUS,
+      open: Boolean(res?.opened),
+      connectionId: connection.id,
+      origin: res?.origin ?? null,
+    };
+  }
   if (!isTauri()) {
-    throw new Error(tr("独立实机伴侣窗口仅在桌面客户端可用"));
+    throw new Error(tr("独立实机伴侣窗口仅在桌面客户端或 Android 客户端可用"));
   }
   await invoke<NativeCompanionSummary>('cloud_tavern_open', {
     options: {

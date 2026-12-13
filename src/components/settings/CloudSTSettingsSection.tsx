@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Cloud, ExternalLink, KeyRound, Pencil, Plus, PowerOff, Trash2 } from 'lucide-react';
+import { Cloud, Eraser, ExternalLink, KeyRound, Pencil, Plus, PowerOff, Trash2 } from 'lucide-react';
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
+import { isCapacitor } from '@/lib/runtime';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,8 +25,11 @@ import {
 } from '@/components/ui/dialog';
 import type { STAIConfigRow } from '@/lib/st-ai-config';
 import {
-  canUseCloudTavern,
+  canUseCloudCompanionWindow,
+  canUseCloudDirectSync,
+  clearAndroidCloudSiteCache,
   closeCloudCompanionWindow,
+  getAndroidCloudCacheStats,
   getCloudCompanionStatus,
   loadCloudConnections,
   openCloudCompanionWindow,
@@ -33,6 +37,7 @@ import {
   resolveCloudClient,
   setActiveCloudConnection,
   ST_CLOUD_CHANGED_EVENT,
+  type CloudTavernCacheStats,
   type STCloudCompanionStatus,
   type STCloudConnection,
 } from '@/lib/st-cloud';
@@ -43,29 +48,75 @@ interface CloudSTSettingsSectionProps {
   onChanged?: () => void;
 }
 
+function formatCacheBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProps) {
   useI18n();
   const { toast } = useToast();
-  const supported = canUseCloudTavern();
+  const canOpenCompanion = canUseCloudCompanionWindow();
+  const canDirectSync = canUseCloudDirectSync();
+  const androidMode = isCapacitor();
 
   const [connections, setConnections] = useState<STCloudConnection[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [companion, setCompanion] = useState<STCloudCompanionStatus | null>(null);
+  const [cacheStatsMap, setCacheStatsMap] = useState<Record<string, CloudTavernCacheStats>>({});
+  const [clearingCacheId, setClearingCacheId] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<STCloudConnection | null>(null);
   const [pendingDelete, setPendingDelete] = useState<STCloudConnection | null>(null);
   const [aiPreview, setAiPreview] = useState<{ name: string; rows: STAIConfigRow[]; baseUrl: string } | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!supported) return;
-    const [loaded, status] = await Promise.all([
-      loadCloudConnections(),
-      getCloudCompanionStatus(),
-    ]);
-    setConnections(loaded.connections);
-    setActiveId(loaded.activeId);
-    setCompanion(status);
-  }, [supported]);
+    if (!canOpenCompanion) return;
+    try {
+      const [loaded, status] = await Promise.all([
+        loadCloudConnections(),
+        getCloudCompanionStatus(),
+      ]);
+      setConnections(loaded.connections);
+      setActiveId(loaded.activeId);
+      setCompanion(status);
+
+      if (androidMode && loaded.connections.length > 0) {
+        let statsReadFailed = false;
+        const entries = await Promise.all(
+          loaded.connections.map(async (conn) => {
+            try {
+              const stats = await getAndroidCloudCacheStats(conn.baseUrl);
+              return [conn.id, stats] as const;
+            } catch {
+              statsReadFailed = true;
+              return null;
+            }
+          }),
+        );
+        const nextMap: Record<string, CloudTavernCacheStats> = {};
+        for (const item of entries) {
+          if (item) nextMap[item[0]] = item[1];
+        }
+        setCacheStatsMap(nextMap);
+        if (statsReadFailed) {
+          toast({
+            title: tr("读取本机界面缓存状态失败"),
+            variant: 'destructive',
+          });
+        }
+      } else {
+        setCacheStatsMap({});
+      }
+    } catch (error) {
+      toast({
+        title: tr("读取云酒馆连接失败"),
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      });
+    }
+  }, [androidMode, canOpenCompanion, toast]);
 
   useEffect(() => {
     void refresh();
@@ -84,8 +135,12 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
       const status = await openCloudCompanionWindow(conn);
       setCompanion(status);
       toast({
-        title: tr("已打开「{{name}}」实机窗口", { name: conn.name }),
-        description: tr("窗口右下角带有「拾忆」悬浮小胶囊，聊完点一下即可把新楼层收进本地库。"),
+        title: androidMode
+          ? tr("正在极速打开「{{name}}」", { name: conn.name })
+          : tr("已打开「{{name}}」实机窗口", { name: conn.name }),
+        description: androidMode
+          ? tr("首次正在把界面文件存到本机，之后切 Wi-Fi 也能秒开。")
+          : tr("窗口右下角带有「拾忆」悬浮小胶囊，聊完点一下即可把新楼层收进本地库。"),
       });
     } catch (error) {
       toast({
@@ -93,6 +148,26 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
         description: error instanceof Error ? error.message : String(error),
         variant: 'destructive',
       });
+    }
+  };
+
+  const handleClearCache = async (conn: STCloudConnection) => {
+    setClearingCacheId(conn.id);
+    try {
+      await clearAndroidCloudSiteCache(conn.baseUrl);
+      await refresh();
+      toast({
+        title: tr("已清理「{{name}}」的本机界面缓存", { name: conn.name }),
+        description: tr("下次打开时会重新拉取最新界面文件并存到本机。"),
+      });
+    } catch (error) {
+      toast({
+        title: tr("清理界面缓存失败"),
+        description: error instanceof Error ? error.message : String(error),
+        variant: 'destructive',
+      });
+    } finally {
+      setClearingCacheId(null);
     }
   };
 
@@ -153,13 +228,15 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
           <div className="min-w-0">
             <h3 className="text-sm font-semibold">{tr("云端 / 远程 SillyTavern")}</h3>
             <p className="text-xs text-muted-foreground mt-1">
-              {supported
+              {canDirectSync
                 ? tr("支持直连 Zeabur、自建服务器或局域网酒馆；可打开独立实机窗口，点一下过验证、改完人设或楼层马上推过去实测。")
-                : tr("网页与移动端暂不支持直连远程酒馆，请使用桌面客户端连接，或在酒馆内导出 ZIP 备份包与单文件导入。")}
+                : androidMode
+                  ? tr("手机端支持「极速伴侣窗口」：首次自动把云酒馆界面文件永久存到本机，弱网自动重试，之后切 Wi-Fi 也能次次秒开。")
+                  : tr("网页版暂不支持直连远程酒馆，请使用桌面客户端或 Android 客户端，或在酒馆内导出 ZIP 备份包与单文件导入。")}
             </p>
           </div>
         </div>
-        {supported && (
+        {canOpenCompanion && (
           <Button
             variant="outline"
             size="sm"
@@ -174,11 +251,12 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
         )}
       </div>
 
-      {supported && connections.length > 0 && (
+      {canOpenCompanion && connections.length > 0 && (
         <div className="space-y-2">
           {connections.map((conn) => {
             const isActive = conn.id === activeId;
-            const winOpenHere = Boolean(companion?.open && companion.connectionId === conn.id);
+            const winOpenHere = !androidMode && Boolean(companion?.open && companion.connectionId === conn.id);
+            const cacheStats = cacheStatsMap[conn.id];
             return (
               <div
                 key={conn.id}
@@ -226,18 +304,32 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
 
                 <p className="text-xs text-muted-foreground break-all">{conn.baseUrl}</p>
 
+                {androidMode && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {cacheStats && cacheStats.fileCount > 0
+                      ? tr("已缓存 {{count}} 个界面文件 · {{size}}", {
+                          count: cacheStats.fileCount,
+                          size: formatCacheBytes(cacheStats.totalBytes),
+                        })
+                      : tr("尚未缓存界面文件，首次打开时会自动存到本机")}
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2">
-                  <CloudSTImportButton
-                    connectionId={conn.id}
-                    label={tr("拉取并选择")}
-                    onChanged={() => {
-                      void refresh();
-                      onChanged?.();
-                    }}
-                  />
+                  {canDirectSync && (
+                    <CloudSTImportButton
+                      connectionId={conn.id}
+                      label={tr("拉取并选择")}
+                      onChanged={() => {
+                        void refresh();
+                        onChanged?.();
+                      }}
+                    />
+                  )}
                   {!winOpenHere && (
                     <Button variant="secondary" size="sm" onClick={() => void handleOpenWindow(conn)}>
-                      <ExternalLink className="w-3.5 h-3.5 mr-1.5" />{tr("打开实机窗口")}
+                      <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                      {androidMode ? tr("极速打开云酒馆") : tr("打开实机窗口")}
                     </Button>
                   )}
                   {winOpenHere && (
@@ -245,9 +337,21 @@ export function CloudSTSettingsSection({ onChanged }: CloudSTSettingsSectionProp
                       <PowerOff className="w-3.5 h-3.5 mr-1.5" />{tr("关闭窗口")}
                     </Button>
                   )}
-                  <Button variant="ghost" size="sm" onClick={() => void handleInspectAIConfig(conn)}>
-                    <KeyRound className="w-3.5 h-3.5 mr-1.5" />{tr("查看云端 AI 配置")}
-                  </Button>
+                  {androidMode && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={clearingCacheId === conn.id}
+                      onClick={() => void handleClearCache(conn)}
+                    >
+                      <Eraser className="w-3.5 h-3.5 mr-1.5" />{tr("清理缓存")}
+                    </Button>
+                  )}
+                  {canDirectSync && (
+                    <Button variant="ghost" size="sm" onClick={() => void handleInspectAIConfig(conn)}>
+                      <KeyRound className="w-3.5 h-3.5 mr-1.5" />{tr("查看云端 AI 配置")}
+                    </Button>
+                  )}
                 </div>
               </div>
             );

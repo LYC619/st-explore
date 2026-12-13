@@ -1,5 +1,10 @@
 # ST Explorer 当前状态
 
+## 2026-12-13 Android 云酒馆「极速伴侣窗口」Phase 1
+- 在 Android（Capacitor）端实现原生云酒馆伴侣窗口与静态资源永久缓存：`android/app/src/main/java/com/ste/explorer/cloud/` 新增 `CloudTavernPlugin`、`CloudTavernActivity`、`StaticCachePolicy`、`StaticCacheStore`、`StaticCacheInterceptor`、`CloudCredentialStore`（OkHttp 禁自动重定向、16 MB 单文件上限、单文件重试 + HTTP/1.1 降级 + 内存索引节流落盘 + 并发安全原子落盘 + 防误缓存 HTML 盾页 + 同源 CORS 响应头 + `EncryptedSharedPreferences` 加密凭据并排除系统备份 + 放行局域网 HTTP + 无 Basic Auth 时放行自定义 `Authorization` + 排除动态角色卡面与用户头像），在 `MainActivity.java` 注册并在 `AndroidManifest.xml` 声明独立 Activity。
+- 前端 `src/lib/st-cloud/` 拆分 `canUseCloudCompanionWindow()` 与 `canUseCloudDirectSync()`，新增 `capacitor-plugin.ts` 桥接，适配 `connections.ts`、`runtime.ts`、`CloudSTSettingsSection.tsx` 与 `CloudSTConnectionDialog.tsx` 并补齐 `en.json` 词条，手机端支持新增/编辑云酒馆、极速打开伴侣页、查看与清理本机界面缓存；桌面端既有直连与伴侣窗口逻辑未改动。
+- 已通过 `npm run i18n:check`（5,321 条）、`tsc --noEmit`、`eslint`、云酒馆 Vitest 单测 3 文件 13/13、`npm run build`、`npx cap sync android`；已补充 Android JUnit 单测（`StaticCachePolicyTest`、`StaticCacheStoreTest`），待在有 Gradle 缓存/CI 环境执行 `./gradlew testDebugUnitTest assembleDebug` 及用户真机 Wi-Fi 弱网/过盾实测。
+
 ## 2026-12-10 0.9.11 合并发布、安全收口与自动桌面快捷方式
 - 审查并收口 12-09/12-10 安全加固提交（`b1faadb`、`e765eb4`）：保留 Windows `MoveFileExW` 不覆盖改名、绝对写重解析点检查、备份导入随机独占临时目录、关闭 `withGlobalTauri` 与首屏主题外置 `public/theme-init.js`、云酒馆报错 URL 脱敏与 `Set-Cookie` 剥离、禁止外部直接打开 HTML/SVG 改为文件管理器显示；通过 `e7c1d77` 修复 3 处回归（放行前端 `.ste-control` 子路径仅禁整体搬动与绝对写、`tauri.conf.json` 恢复 `csp: null` 兼容内嵌酒馆与 `srcdoc` 沙箱、合并云酒馆会话锁并放行无 Basic Auth 时的自定义 `Authorization`、将 `STE_CLOUD_REDIRECT_SCOPE` 引导为实机窗口登录，补全 `http:default` 规则与 Windows 联接点单测）。
 - `d0384ba` 升版至 `0.9.11`（Android `versionCode 911`），为 `scripts/release-pack.mjs` 增加打包后自动更新桌面快捷方式 `ST Explorer.lnk`（含单测与 `AGENTS.md` 约定）。已推送 `main` 与注释标签 `v0.9.11`，触发远端 [CI #48558096648](https://github.com/LYC619/st-explore/actions/runs/48558096648) 与 [Release #48558108693](https://github.com/LYC619/st-explore/actions/runs/48558108693)（自动生成草稿 Release，待完成后审核公开）。
@@ -13,7 +18,7 @@
 
 11 月 21–23 日状态已归档：[补修前状态](history/2026-12-03-current-before-journey-followup.md)；更早见[11 月 26 日归档](history/2026-11-26-current-before-international.md)。
 
-更新：2026-12-10，Antigravity。这里是状态页；过程见执行记录，历史见归档。
+更新：2026-12-13，Antigravity。这里是状态页；过程见执行记录，历史见归档。
 
 ## 分支、版本与交付
 
