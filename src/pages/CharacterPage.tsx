@@ -99,6 +99,7 @@ import { ReadingPackExportDialog } from '@/components/character/ReadingPackExpor
 import { StoryRecordsView, type RecordViewKind } from '@/components/character/StoryRecordsView';
 import { CharacterCardEditSection } from '@/components/character/CharacterCardEditSection';
 import { CloudCharacterActions } from '@/components/tools/CloudAssetActions';
+import { STE_LIBRARY_UPDATED_EVENT } from '@/lib/st-cloud';
 import { GreetingsSection } from '@/components/character/GreetingsSection';
 import { LOADING_LABEL } from '@/lib/ui-copy';
 
@@ -318,6 +319,9 @@ const CharacterPage = () => {
 
   useEffect(() => {
     void load(true);
+    const onLibraryUpdated = () => { void load(false); };
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+    return () => window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
   }, [load]);
 
   useEffect(() => subscribePortraitCloudSaves(saved => {

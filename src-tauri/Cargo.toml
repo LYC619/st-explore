@@ -1,6 +1,6 @@
 [package]
 name = "ste-explorer"
-version = "0.9.11"
+version = "0.9.12"
 description = "ST Explorer - SillyTavern 聊天记录、世界书、预设与资产管理工具"
 authors = ["LYC619"]
 license = "AGPL-3.0-only"
@@ -33,3 +33,4 @@ trash = { version = "5", default-features = false, features = ["coinit_apartment
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.38.2"
+windows-core = "=0.61.2"

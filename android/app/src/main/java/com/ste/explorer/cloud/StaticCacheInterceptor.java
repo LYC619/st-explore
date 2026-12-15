@@ -82,6 +82,7 @@ public final class StaticCacheInterceptor {
         Map<String, String> reqHeaders = request.getRequestHeaders();
         String corsOrigin = resolveAllowedCorsOrigin(reqHeaders, scope);
 
+        long generation = store.generation(scope.siteHash);
         StaticCacheStore.CacheEntry cached = store.get(scope.siteHash, url);
         if (cached != null) {
             File file = store.getDataFile(scope.siteHash, cached);
@@ -94,13 +95,14 @@ public final class StaticCacheInterceptor {
             }
         }
 
-        return fetchAndCache(url, reqHeaders, scope, corsOrigin, userAgent, credentials, listener);
+        return fetchAndCache(url, reqHeaders, scope, generation, corsOrigin, userAgent, credentials, listener);
     }
 
     private WebResourceResponse fetchAndCache(
             String url,
             Map<String, String> webViewHeaders,
             StaticCachePolicy.SiteScope scope,
+            long generation,
             String corsOrigin,
             String userAgent,
             JSONObject credentials,
@@ -139,8 +141,7 @@ public final class StaticCacheInterceptor {
                     boolean isMedia = StaticCachePolicy.isMediaAsset(url);
                     boolean stored = false;
                     try {
-                        store.put(scope.siteHash, url, mime, etag, bytes, isMedia);
-                        stored = true;
+                        stored = store.putIfCurrent(scope.siteHash, generation, url, mime, etag, bytes, isMedia) != null;
                     } catch (IOException ignored) {
                         // Still serve the fetched bytes even if disk write fails.
                     }

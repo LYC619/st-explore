@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Persistent disk cache for cloud tavern static assets.
@@ -88,8 +89,25 @@ public final class StaticCacheStore {
     private final long siteMaxBytes;
     private final long globalMaxBytes;
     private final Object lock = new Object();
+    private final ReentrantReadWriteLock clearBarrier = new ReentrantReadWriteLock(true);
+    private final Map<String, Long> generations = new HashMap<>();
     private final Map<String, SiteState> loadedSites = new HashMap<>();
     private long estimatedGlobalBytes = -1L;
+    private static StaticCacheStore sharedStore;
+
+    static synchronized StaticCacheStore shared(File rootDir) {
+        if (sharedStore == null || !sharedStore.rootDir.equals(rootDir)) {
+            sharedStore = new StaticCacheStore(rootDir);
+        }
+        return sharedStore;
+    }
+
+    long generation(String siteHash) {
+        synchronized (lock) {
+            Long current = generations.get(siteHash);
+            return current == null ? 0L : current;
+        }
+    }
 
     public StaticCacheStore(File rootDir) {
         this(rootDir, DEFAULT_SITE_MAX_BYTES, DEFAULT_GLOBAL_MAX_BYTES);
@@ -134,6 +152,22 @@ public final class StaticCacheStore {
             byte[] content,
             boolean media
     ) throws IOException {
+        return putIfCurrent(siteHash, generation(siteHash), url, mimeType, etag, content, media);
+    }
+
+    CacheEntry putIfCurrent(String siteHash, long expectedGeneration, String url, String mimeType,
+                            String etag, byte[] content, boolean media) throws IOException {
+        clearBarrier.readLock().lock();
+        try {
+            if (generation(siteHash) != expectedGeneration) return null;
+            return writeEntry(siteHash, url, mimeType, etag, content, media);
+        } finally {
+            clearBarrier.readLock().unlock();
+        }
+    }
+
+    private CacheEntry writeEntry(String siteHash, String url, String mimeType, String etag,
+                                  byte[] content, boolean media) throws IOException {
         if (content == null || content.length == 0) {
             throw new IOException("Refusing to cache empty asset");
         }
@@ -210,14 +244,19 @@ public final class StaticCacheStore {
     }
 
     public void clearSite(String siteHash) throws IOException {
-        synchronized (lock) {
-            SiteState removed = loadedSites.remove(siteHash);
-            if (removed != null && estimatedGlobalBytes >= 0) {
-                estimatedGlobalBytes = Math.max(0L, estimatedGlobalBytes - removed.totalBytes);
+        clearBarrier.writeLock().lock();
+        try {
+            synchronized (lock) {
+                generations.put(siteHash, generation(siteHash) + 1);
+                SiteState removed = loadedSites.remove(siteHash);
+                if (removed != null && estimatedGlobalBytes >= 0) {
+                    estimatedGlobalBytes = Math.max(0L, estimatedGlobalBytes - removed.totalBytes);
+                }
+                File siteDir = new File(rootDir, siteHash);
+                if (siteDir.exists()) deleteRecursively(siteDir);
             }
-            File siteDir = new File(rootDir, siteHash);
-            if (!siteDir.exists()) return;
-            deleteRecursively(siteDir);
+        } finally {
+            clearBarrier.writeLock().unlock();
         }
     }
 

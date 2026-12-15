@@ -1,5 +1,4 @@
 import { tr } from '@/lib/i18n';
-import { parseJsonl } from '@/lib/adapters/st/chat-jsonl';
 import {
   buildStoryFromSession,
   getAllArchiveStories,
@@ -11,16 +10,26 @@ import { KeyedSerialQueue } from '@/lib/keyed-serial-queue';
 import { getRoleplaySessionSnapshot } from '@/lib/roleplay/detached-window';
 import { assertStoryIdle } from '@/lib/story-activity';
 import { getVaultEpoch } from '@/lib/vault/active';
+import type { STImportSummary } from '@/lib/vault/st-import';
 import { createEmptyImportPicks } from '@/lib/vault/st-import-presentation';
 import { mergeSTText } from '@/lib/vault/st-update';
 import { buildCloudSourcePath, ensureJsonlExtension, stripJsonlExtension } from './source-path';
 import { resolveCloudClient } from './runtime';
-import { pullAndImportFromCloud } from './sync-import';
+import { pullAndImportFromCloud, requireCloudChat } from './sync-import';
 import type { STCloudCapsuleEvent } from './types';
 
 export interface CapsuleHandleOutcome {
   title: string;
   description: string;
+  partial?: boolean;
+}
+
+export const STE_LIBRARY_UPDATED_EVENT = 'ste-library-updated';
+
+export function emitLibraryUpdated(storyId?: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(STE_LIBRARY_UPDATED_EVENT, { detail: { storyId } }));
+  }
 }
 
 const capsuleQueue = new KeyedSerialQueue();
@@ -49,33 +58,63 @@ function assertStoryNotOpenInRoleplay(storyId: string): void {
   }
 }
 
-async function ensureCharacterImportedFromCloud(
-  connectionId: string,
-  connectionName: string,
-  avatar: string,
-  startEpoch: number,
-): Promise<string | undefined> {
-  const expectedKey = normalizeSourceKey(buildCloudSourcePath(connectionId, `characters/${avatar}`));
-  const existingChars = await getAllCharacters();
-  const matched = existingChars.find(c => normalizeSourceKey(c.sourcePath) === expectedKey);
-  if (matched) return matched.id;
+function unboundOutcome(): CapsuleHandleOutcome {
+  return {
+    partial: true,
+    title: tr("对话已保存，但没能关联角色卡"),
+    description: tr("请在「聊天处理 → 未绑定的暂存记录」打开对话，点「绑定到角色」。"),
+  };
+}
 
-  const { client } = await resolveCloudClient(connectionId);
-  const overview = await client.fetchOverview();
-  ensureVaultUnchanged(startEpoch);
-  const picks = createEmptyImportPicks();
-  picks.chars.add(`characters/${avatar}`);
-  picks.settingsRelations = true;
-  await pullAndImportFromCloud(client, overview, picks, { sourceLabel: connectionName });
-
-  const afterChars = await getAllCharacters();
-  return afterChars.find(c => normalizeSourceKey(c.sourcePath) === expectedKey)?.id;
+function incompleteImport(summary: STImportSummary): CapsuleHandleOutcome | undefined {
+  const missing = summary.unresolvedRelationships.length;
+  if (!summary.failed && !missing && !summary.aborted) return;
+  const details: string[] = [];
+  if (summary.aborted) details.push(tr("收录已中断，已保存的内容仍在库中。"));
+  if (summary.failed) details.push(tr("有 {{failed}} 项没能收进来。", { failed: summary.failed }));
+  if (missing) details.push(tr("还有 {{missing}} 处世界书关联待补。", { missing }));
+  details.push(missing
+    ? tr("请在云酒馆检查世界书，再点「收录当前角色与世界书」。")
+    : tr("请在云酒馆检查角色和对话，再点「收录当前角色与世界书」。"));
+  return {
+    partial: true,
+    title: summary.stories && !summary.failed && !summary.aborted
+      ? tr("对话已保存，还有世界书待关联")
+      : tr("这次收录还没完成"),
+    description: details.join(' '),
+  };
 }
 
 export function handleCloudCapsuleAction(event: STCloudCapsuleEvent): Promise<CapsuleHandleOutcome> {
+  const startEpoch = getVaultEpoch();
   return capsuleQueue.enqueue(event.connectionId, async () => {
-    const startEpoch = getVaultEpoch();
+    ensureVaultUnchanged(startEpoch);
     const { connection, client } = await resolveCloudClient(event.connectionId);
+    ensureVaultUnchanged(startEpoch);
+
+    const importSelection = async (avatar: string, chatFile?: string) => {
+      const expectedKey = normalizeSourceKey(buildCloudSourcePath(connection.id, `characters/${avatar}`));
+      const findCharacter = async () => (await getAllCharacters()).find(char => normalizeSourceKey(char.sourcePath) === expectedKey);
+      const existing = chatFile ? await findCharacter() : undefined;
+      const overview = await client.fetchOverview();
+      ensureVaultUnchanged(startEpoch);
+      if (!overview.characters.some(char => char.avatar === avatar)) {
+        throw new Error(tr("云酒馆里没找到当前角色卡，请重新打开角色后再试。"));
+      }
+      const picks = createEmptyImportPicks();
+      picks.chars.add(`characters/${avatar}`);
+      picks.settingsRelations = true;
+      const summary = await pullAndImportFromCloud(client, overview, picks, {
+        sourceLabel: connection.name,
+        onlyChatFiles: chatFile ? [chatFile] : undefined,
+        bindChatsToExistingId: existing?.id,
+      });
+      ensureVaultUnchanged(startEpoch);
+      emitLibraryUpdated();
+      const character = await findCharacter();
+      ensureVaultUnchanged(startEpoch);
+      return { summary, character };
+    };
 
     if (event.action === 'pull-current-character') {
       const avatar = event.avatar?.trim();
@@ -91,13 +130,12 @@ export function handleCloudCapsuleAction(event: STCloudCapsuleEvent): Promise<Ca
         }
       }
 
-      const overview = await client.fetchOverview();
-      ensureVaultUnchanged(startEpoch);
-      const picks = createEmptyImportPicks();
-      picks.chars.add(`characters/${avatar}`);
-      picks.settingsRelations = true;
-      const summary = await pullAndImportFromCloud(client, overview, picks, { sourceLabel: connection.name });
-      return {
+      const { summary, character } = await importSelection(avatar);
+      if (!character && !summary.stories) {
+        throw new Error(tr("没能收录角色卡，请在云酒馆确认卡片能正常打开后重试。"));
+      }
+      if (!character) return unboundOutcome();
+      return incompleteImport(summary) ?? {
         title: tr("已从云酒馆收录角色"),
         description: tr("角色 {{v0}} · 故事 {{v1}} · 世界书 {{v2}}（已存在项自动跳过 {{v3}}）", {
           v0: summary.characters,
@@ -123,55 +161,39 @@ export function handleCloudCapsuleAction(event: STCloudCapsuleEvent): Promise<Ca
       const existingStory = stories.find(s => normalizeSourceKey(s.sourcePath) === expectedKey);
       if (existingStory) {
         assertStoryNotOpenInRoleplay(existingStory.id);
-        const jsonl = await client.fetchChatJsonl(avatar, chatFile);
+        const parsed = requireCloudChat(await client.fetchChatJsonl(avatar, chatFile));
         ensureVaultUnchanged(startEpoch);
         assertStoryNotOpenInRoleplay(existingStory.id);
         let summaryText = tr("当前已是最新楼层，无需重复合并");
-        await updateArchiveStory(existingStory.id, (current) => {
-          const merged = mergeSTText(jsonl, current);
+        let changed = false;
+        const saved = await updateArchiveStory(existingStory.id, (current) => {
+          ensureVaultUnchanged(startEpoch);
+          assertStoryNotOpenInRoleplay(current.id);
+          const merged = mergeSTText(parsed, current);
           summaryText = merged.result.summary;
-          return merged.result.changed ? merged.story : current;
+          changed = merged.result.changed;
+          return changed ? merged.story : undefined;
         });
+        ensureVaultUnchanged(startEpoch);
+        if (!saved) throw new Error(tr("原故事已不在库中，请先到回收站确认，再重新收录。"));
+        if (changed) emitLibraryUpdated(saved.id);
         return {
           title: tr("已同步云酒馆当前对话"),
           description: summaryText,
         };
       }
 
-      const characterId = await ensureCharacterImportedFromCloud(connection.id, connection.name, avatar, startEpoch);
-      ensureVaultUnchanged(startEpoch);
+      const { summary, character } = await importSelection(avatar, chatFile);
       const refreshedStories = await getAllArchiveStories();
-      const justImported = refreshedStories.find(s => normalizeSourceKey(s.sourcePath) === expectedKey);
-      if (justImported) {
-        return {
-          title: tr("已将角色与当前对话收进拾忆"),
-          description: tr("已收录「{{title}}」，可在角色页或聊天工作台直接回味与总结", { title: justImported.title }),
-        };
-      }
-
-      const jsonl = await client.fetchChatJsonl(avatar, chatFile);
       ensureVaultUnchanged(startEpoch);
-      const parsed = parseJsonl(jsonl);
-      const title = stripJsonlExtension(chatFile);
-      const session = {
-        id: crypto.randomUUID(),
-        title,
-        character: { name: event.characterName || charDir },
-        user: { name: parsed.metadata?.user_name || 'User' },
-        messages: parsed.messages,
-        rawMetadata: parsed.metadata,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      const story = {
-        ...buildStoryFromSession(session, characterId),
-        title,
-        sourcePath: expectedStorySource,
-      };
-      await saveArchiveStory(story);
-      return {
-        title: tr("已将当前对话收进拾忆"),
-        description: tr("共收录 {{floors}} 楼对话", { floors: parsed.messages.length }),
+      const justImported = refreshedStories.find(s => normalizeSourceKey(s.sourcePath) === expectedKey);
+      if (!summary.stories || !justImported?.session.messages.length) {
+        throw new Error(tr("当前对话没有收进库中，请检查文件库和云酒馆里的对话后重试。"));
+      }
+      if (!character || justImported.characterId !== character.id) return unboundOutcome();
+      return incompleteImport(summary) ?? {
+        title: summary.characters ? tr("已将角色与当前对话收进拾忆") : tr("已将当前对话收进拾忆"),
+        description: tr("已收录「{{title}}」，可在角色页或聊天工作台直接回味与总结", { title: justImported.title }),
       };
     }
 
@@ -179,7 +201,7 @@ export function handleCloudCapsuleAction(event: STCloudCapsuleEvent): Promise<Ca
     if (!liveJsonl) {
       throw new Error(tr("云酒馆网页内存里没有可抢救的对话内容"));
     }
-    const parsed = parseJsonl(liveJsonl);
+    const parsed = requireCloudChat(liveJsonl);
     const avatar = event.avatar?.trim();
     let characterId: string | undefined;
     if (avatar) {
@@ -205,6 +227,8 @@ export function handleCloudCapsuleAction(event: STCloudCapsuleEvent): Promise<Ca
       title: rescueTitle,
     };
     await saveArchiveStory(rescuedStory);
+    ensureVaultUnchanged(startEpoch);
+    emitLibraryUpdated();
     return {
       title: tr("已成功抢救云酒馆内存对话"),
       description: tr("已另存为本地故事「{{title}}」（共 {{floors}} 楼）", {

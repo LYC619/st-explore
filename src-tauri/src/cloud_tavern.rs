@@ -16,6 +16,27 @@ const MAX_BRIDGE_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_CLOUD_HTTP_BYTES: u64 = 64 * 1024 * 1024;
 const CAPSULE_MIN_INTERVAL: Duration = Duration::from_millis(600);
 
+#[derive(Clone, Default)]
+struct CompanionAutoAuth {
+    basic_username: Option<String>,
+    basic_password: Option<String>,
+    basic_auth_used: bool,
+    account_handle: Option<String>,
+    account_password: Option<String>,
+    st_login_used: bool,
+}
+
+impl std::fmt::Debug for CompanionAutoAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompanionAutoAuth")
+            .field("has_basic", &(self.basic_username.is_some() && self.basic_password.is_some()))
+            .field("basic_auth_used", &self.basic_auth_used)
+            .field("has_account", &(self.account_handle.is_some() && self.account_password.is_some()))
+            .field("st_login_used", &self.st_login_used)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ActiveCompanion {
     session_id: u64,
@@ -26,6 +47,7 @@ struct ActiveCompanion {
     allowed_origin: String,
     host_token: String,
     reply_token: String,
+    auto_auth: CompanionAutoAuth,
 }
 
 #[derive(Default)]
@@ -301,6 +323,60 @@ impl CloudTavernHub {
             && url_matches_base_scope(source_url, &active.allowed_origin, &active.base_path)
     }
 
+    fn take_basic_auth_for_session(&self, session_id: u64, request_url: &str) -> Option<(String, String)> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        let active = guard.active.as_mut()?;
+        if active.session_id != session_id
+            || !url_matches_base_scope(request_url, &active.allowed_origin, &active.base_path)
+            || active.auto_auth.basic_auth_used
+        {
+            return None;
+        }
+        let user = active.auto_auth.basic_username.clone()?;
+        let pass = active.auto_auth.basic_password.clone()?;
+        if user.trim().is_empty() || pass.is_empty() {
+            return None;
+        }
+        active.auto_auth.basic_auth_used = true;
+        Some((user, pass))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn take_st_auto_login_for_session(
+        &self,
+        session_id: u64,
+        source_url: &str,
+        reply_token: &str,
+    ) -> Option<(String, String, String, String, String, String)> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        let active = guard.active.as_mut()?;
+        if active.session_id != session_id
+            || !url_matches_base_scope(source_url, &active.allowed_origin, &active.base_path)
+            || active.reply_token != reply_token
+            || active.auto_auth.st_login_used
+        {
+            return None;
+        }
+        let handle = active.auto_auth.account_handle.clone()?;
+        let password = active.auto_auth.account_password.clone()?;
+        if handle.trim().is_empty() || password.is_empty() {
+            return None;
+        }
+        active.auto_auth.st_login_used = true;
+        Some((
+            active.window_label.clone(),
+            active.allowed_origin.clone(),
+            active.base_path.clone(),
+            active.host_token.clone(),
+            handle,
+            password,
+        ))
+    }
+
     fn handle_incoming(&self, app: &tauri::AppHandle, session_id: u64, source_url: &str, raw_json: &str) {
         if raw_json.len() > MAX_BRIDGE_MESSAGE_BYTES {
             return;
@@ -309,7 +385,28 @@ impl CloudTavernHub {
             return;
         };
 
-        let (connection_id, sender, allow_capsule) = {
+        if msg.kind == "login-ready" {
+            if let Some((window_label, expected_origin, expected_base_path, host_token, handle, password)) =
+                self.take_st_auto_login_for_session(session_id, source_url, &msg.token)
+            {
+                if let Some(window) = app.get_webview_window(&window_label) {
+                    if let Ok(envelope) = serde_json::to_string(&serde_json::json!({
+                        "hostToken": host_token,
+                        "id": 0,
+                        "action": "auto-login",
+                        "payload": {
+                            "handle": handle,
+                            "password": password,
+                        },
+                    })) {
+                        let _ = post_message_to_window(&window, expected_origin, expected_base_path, envelope);
+                    }
+                }
+            }
+            return;
+        }
+
+        let (connection_id, window_meta, sender, allow_capsule) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
@@ -323,6 +420,12 @@ impl CloudTavernHub {
                 return;
             }
             let conn_id = active.connection_id.clone();
+            let meta = (
+                active.window_label.clone(),
+                active.allowed_origin.clone(),
+                active.base_path.clone(),
+                active.host_token.clone(),
+            );
             let tx = if msg.kind == "reply" {
                 msg.id.and_then(|id| guard.pending.remove(&id))
             } else {
@@ -340,7 +443,7 @@ impl CloudTavernHub {
             } else {
                 false
             };
-            (conn_id, tx, allow_cap)
+            (conn_id, meta, tx, allow_cap)
         };
 
         if msg.kind == "reply" {
@@ -376,7 +479,22 @@ impl CloudTavernHub {
                 chat_file: msg.chat_file,
                 live_jsonl: msg.live_jsonl,
             };
-            let _ = app.emit_to("main", "ste-cloud-capsule-action", payload);
+            if let Err(err) = app.emit_to("main", "ste-cloud-capsule-action", payload) {
+                let (window_label, expected_origin, expected_base_path, host_token) = window_meta;
+                if let Some(window) = app.get_webview_window(&window_label) {
+                    if let Ok(envelope) = serde_json::to_string(&serde_json::json!({
+                        "hostToken": host_token,
+                        "id": 0,
+                        "action": "notify-capsule",
+                        "payload": {
+                            "status": "error",
+                            "message": format!("未能把收录指令送到拾忆主窗口（{err}），请确认主窗口未关闭后重试"),
+                        },
+                    })) {
+                        let _ = post_message_to_window(&window, expected_origin, expected_base_path, envelope);
+                    }
+                }
+            }
         }
     }
 
@@ -493,6 +611,7 @@ fn attach_webview_bridge(
                     .controller()
                     .CoreWebView2()
                     .and_then(|core| {
+                        let msg_hub = hub.clone();
                         core.add_WebMessageReceived(
                             &webview2_com::WebMessageReceivedEventHandler::create(Box::new(
                                 move |_, args| {
@@ -505,7 +624,7 @@ fn attach_webview_bridge(
                                     }
                                     let source_url = webview2_com::take_pwstr(raw_src);
                                     // 先在 UI 线程校验真实页面来源，跨源页面绝不拷贝或解析消息体
-                                    if !hub.allows_source_for_session(session_id, &source_url) {
+                                    if !msg_hub.allows_source_for_session(session_id, &source_url) {
                                         return Ok(());
                                     }
 
@@ -518,7 +637,7 @@ fn attach_webview_bridge(
                                         return Ok(());
                                     }
 
-                                    let hub_clone = hub.clone();
+                                    let hub_clone = msg_hub.clone();
                                     let app_clone = app.clone();
                                     tauri::async_runtime::spawn_blocking(move || {
                                         hub_clone.handle_incoming(&app_clone, session_id, &source_url, &msg_text);
@@ -527,7 +646,40 @@ fn attach_webview_bridge(
                                 },
                             )),
                             &mut 0,
-                        )
+                        )?;
+
+                        // 同源 HTTP Basic Auth 自动应答（仅消费一次，密码错时自动退回原生弹窗防死循环）
+                        if let Ok(core10) = windows_core::Interface::cast::<
+                            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_10,
+                        >(&core)
+                        {
+                            let auth_hub = hub.clone();
+                            let _ = core10.add_BasicAuthenticationRequested(
+                                &webview2_com::BasicAuthenticationRequestedEventHandler::create(Box::new(
+                                    move |_, args| {
+                                        let Some(args) = args else {
+                                            return Ok(());
+                                        };
+                                        let mut raw_uri = webview2_com::pwstr_from_str("");
+                                        if args.Uri(&mut raw_uri).is_err() {
+                                            return Ok(());
+                                        }
+                                        let uri = webview2_com::take_pwstr(raw_uri);
+                                        if let Some((user, pass)) = auth_hub.take_basic_auth_for_session(session_id, &uri) {
+                                            if let Ok(response) = args.Response() {
+                                                let wide_user = webview2_com::CoTaskMemPWSTR::from(user.as_str());
+                                                let wide_pass = webview2_com::CoTaskMemPWSTR::from(pass.as_str());
+                                                let _ = response.SetUserName(*wide_user.as_ref().as_pcwstr());
+                                                let _ = response.SetPassword(*wide_pass.as_ref().as_pcwstr());
+                                            }
+                                        }
+                                        Ok(())
+                                    },
+                                )),
+                                &mut 0,
+                            );
+                        }
+                        Ok(())
                     })
                     .map_err(|e| format!("注册云酒馆窗口消息通道失败: {e}"))
             };
@@ -547,7 +699,7 @@ fn attach_webview_bridge(
     Ok(())
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenCompanionOptions {
     pub connection_id: String,
@@ -555,6 +707,14 @@ pub struct OpenCompanionOptions {
     pub base_url: String,
     pub keep_alive: bool,
     pub locale: String,
+    #[serde(default)]
+    pub basic_username: Option<String>,
+    #[serde(default)]
+    pub basic_password: Option<String>,
+    #[serde(default)]
+    pub account_handle: Option<String>,
+    #[serde(default)]
+    pub account_password: Option<String>,
 }
 
 #[tauri::command]
@@ -570,6 +730,10 @@ pub async fn cloud_tavern_open(
         base_url,
         keep_alive,
         locale,
+        basic_username,
+        basic_password,
+        account_handle,
+        account_password,
     } = options;
     crate::diagnostics::command_async("cloud_tavern_open", None, async move {
         ensure_main_caller(&caller)?;
@@ -603,6 +767,14 @@ pub async fn cloud_tavern_open(
 
         let session_id = hub.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let window_label = format!("{CLOUD_WINDOW_PREFIX}-{session_id}");
+        let auto_auth = CompanionAutoAuth {
+            basic_username: basic_username.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            basic_password: basic_password.filter(|s| !s.is_empty()),
+            basic_auth_used: false,
+            account_handle: account_handle.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            account_password: account_password.filter(|s| !s.is_empty()),
+            st_login_used: false,
+        };
         let session = ActiveCompanion {
             session_id,
             window_label: window_label.clone(),
@@ -612,6 +784,7 @@ pub async fn cloud_tavern_open(
             allowed_origin: allowed_origin.clone(),
             host_token: generate_session_token("host", session_id),
             reply_token: generate_session_token("reply", session_id),
+            auto_auth,
         };
         let script = build_init_script(&session, keep_alive, &locale)?;
 
@@ -1057,6 +1230,7 @@ mod tests {
                 allowed_origin: "https://b.example.com".into(),
                 host_token: "host_b".into(),
                 reply_token: "reply_b".into(),
+                auto_auth: CompanionAutoAuth::default(),
             });
             guard.pending.insert(99, tx_b);
         }
@@ -1098,6 +1272,7 @@ mod tests {
                 allowed_origin: "https://tavern.example.com".into(),
                 host_token: "host_secret".into(),
                 reply_token: "reply_secret".into(),
+                auto_auth: CompanionAutoAuth::default(),
             });
             guard.pending.insert(42, tx);
         }
@@ -1178,5 +1353,52 @@ mod tests {
         assert!(is_stripped_response_header("Set-Cookie"));
         assert!(is_stripped_response_header("set-cookie2"));
         assert!(!is_stripped_response_header("content-type"));
+    }
+
+    #[test]
+    fn companion_auto_auth_is_strictly_scoped_and_one_shot() {
+        let hub = CloudTavernHub::default();
+        {
+            let mut guard = hub.inner.lock().unwrap();
+            guard.active = Some(ActiveCompanion {
+                session_id: 9,
+                window_label: "cloud-tavern-9".into(),
+                connection_id: "conn_auth".into(),
+                base_url: "https://tavern.example.com/st".into(),
+                base_path: "/st".into(),
+                allowed_origin: "https://tavern.example.com".into(),
+                host_token: "host_tok".into(),
+                reply_token: "reply_tok".into(),
+                auto_auth: CompanionAutoAuth {
+                    basic_username: Some("alice".into()),
+                    basic_password: Some("basic_pw".into()),
+                    basic_auth_used: false,
+                    account_handle: Some("default-user".into()),
+                    account_password: Some("st_pw".into()),
+                    st_login_used: false,
+                },
+            });
+        }
+
+        // Cross-origin or wrong path must never receive credentials.
+        assert!(hub.take_basic_auth_for_session(9, "https://evil.example.com/st/").is_none());
+        assert!(hub.take_basic_auth_for_session(9, "https://tavern.example.com/other/").is_none());
+        assert!(hub.take_st_auto_login_for_session(9, "https://evil.example.com/st/login", "reply_tok").is_none());
+        assert!(hub.take_st_auto_login_for_session(9, "https://tavern.example.com/st/login", "wrong_tok").is_none());
+
+        // First in-scope call succeeds; second call returns None (one-shot prevents login loops).
+        assert_eq!(
+            hub.take_basic_auth_for_session(9, "https://tavern.example.com/st/"),
+            Some(("alice".into(), "basic_pw".into()))
+        );
+        assert!(hub.take_basic_auth_for_session(9, "https://tavern.example.com/st/").is_none());
+
+        let login = hub.take_st_auto_login_for_session(9, "https://tavern.example.com/st/login", "reply_tok");
+        assert!(login.is_some());
+        let (_, _, _, host_tok, handle, pw) = login.unwrap();
+        assert_eq!(host_tok, "host_tok");
+        assert_eq!(handle, "default-user");
+        assert_eq!(pw, "st_pw");
+        assert!(hub.take_st_auto_login_for_session(9, "https://tavern.example.com/st/login", "reply_tok").is_none());
     }
 }

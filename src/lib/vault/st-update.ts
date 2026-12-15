@@ -32,10 +32,10 @@ export function compareSTText(jsonlText: string, story: ArchiveStory): STUpdateS
 
 /** 按 4.2 规则把 ST 文件合并进主线；调用方拿 result.changed 决定是否落库 */
 export function mergeSTText(
-  jsonlText: string,
+  jsonlText: string | ReturnType<typeof parseJsonl>,
   story: ArchiveStory,
 ): { story: ArchiveStory; result: ReimportMergeResult } {
-  const result = mergeReimport(story.session, parseJsonl(jsonlText));
+  const result = mergeReimport(story.session, typeof jsonlText === 'string' ? parseJsonl(jsonlText) : jsonlText);
   const updated = updateBranchLine(story, null, { session: result.session });
   return { story: { ...updated, lastImportedAt: Date.now() }, result };
 }

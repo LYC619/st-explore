@@ -1,6 +1,6 @@
 import { tr } from '@/lib/i18n';
 import { useI18n } from '@/lib/i18n/react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -32,14 +32,19 @@ export const MessageEditDialog = ({
   const [name, setName] = useState('');
   const [role, setRole] = useState<'user' | 'assistant'>('assistant');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const editingId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (message) {
-      setContent(message.content);
-      setName(message.name || '');
-      setRole(message.role === 'user' ? 'user' : 'assistant');
-      setConfirmDelete(false);
+    if (!open || !message) {
+      editingId.current = null;
+      return;
     }
+    if (editingId.current === message.id) return;
+    editingId.current = message.id;
+    setContent(message.content);
+    setName(message.name || '');
+    setRole(message.role === 'user' ? 'user' : 'assistant');
+    setConfirmDelete(false);
   }, [message, open]);
 
   const handleSave = () => {

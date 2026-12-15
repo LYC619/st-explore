@@ -49,6 +49,23 @@ public class StaticCacheStoreTest {
     }
 
     @Test
+    public void clearDiscardsLateResponsesAcrossWindowsOnlyForClearedSite() throws Exception {
+        File root = tempFolder.newFolder("cache_in_flight");
+        StaticCacheStore window = StaticCacheStore.shared(root);
+        String url = "https://tavern.example.com/main.js";
+        long firstRequest = window.generation("first");
+        long otherRequest = window.generation("other");
+        window.put("first", url, "text/javascript", "", new byte[4], false);
+        StaticCacheStore.shared(root).clearSite("first");
+        assertNull(window.putIfCurrent("first", firstRequest, url, "text/javascript", "", new byte[8], false));
+        assertNotNull(window.putIfCurrent("other", otherRequest, url, "text/javascript", "", new byte[8], false));
+        window.flush();
+        assertNull(new StaticCacheStore(root).get("first", url));
+        window.put("first", url, "text/javascript", "", new byte[12], false);
+        assertEquals(12L, window.getSiteStats("first").totalBytes);
+    }
+
+    @Test
     public void lruEviction_evictsMediaBeforeCoreScripts() throws Exception {
         File root = tempFolder.newFolder("cache_lru");
         // Site limit 100 bytes

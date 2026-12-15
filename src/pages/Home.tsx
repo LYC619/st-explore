@@ -27,6 +27,7 @@ import { useViewport } from '@/hooks/use-viewport';
 import { STAIConfigDialog } from '@/components/tools/STAIConfigDialog';
 import { STImportCard } from '@/components/tools/STImportCard';
 import { loadCloudConnections } from '@/lib/st-cloud/connections';
+import { STE_LIBRARY_UPDATED_EVENT } from '@/lib/st-cloud/capsule-bridge';
 import { isEmptyVault } from '@/lib/vault/empty-vault';
 import { AppLayout } from '@/components/AppLayout';
 import { Skeleton, StoryListSkeleton } from '@/components/ui/skeleton';
@@ -204,8 +205,13 @@ const Home = () => {
 
   useEffect(() => {
     void loadData();
+    const onLibraryUpdated = () => { void loadData(); };
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
     const sequence = loadSequence;
-    return () => { sequence.current++; };
+    return () => {
+      window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+      sequence.current++;
+    };
   }, [loadData]);
 
   const refreshStConnected = useCallback(async () => {

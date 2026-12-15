@@ -42,6 +42,7 @@ import { Button } from '@/components/ui/button';
 import { CharacterGridSkeleton, RefreshIndicator } from '@/components/ui/skeleton';
 import { LibraryWebExportConfirmDialog } from '@/components/library/LibraryWebExportConfirmDialog';
 import { useToast } from '@/hooks/use-toast';
+import { STE_LIBRARY_UPDATED_EVENT } from '@/lib/st-cloud';
 import { useLibraryViewPrefs } from '@/hooks/use-library-view-prefs';
 import { useLibrarySelection } from '@/hooks/use-library-selection';
 import {
@@ -230,7 +231,12 @@ const Library = () => {
 
   useEffect(() => {
     load();
-    return () => { loadSequence.current += 1; };
+    const onLibraryUpdated = () => { void load(); };
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+    return () => {
+      window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, onLibraryUpdated);
+      loadSequence.current += 1;
+    };
   }, [load]);
 
   const handleTagPreferencesChange = useCallback(async (next: LibraryTagPreferences) => {

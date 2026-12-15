@@ -219,6 +219,7 @@ export async function openCloudCompanionWindow(connection: STCloudConnection): P
   if (!isTauri()) {
     throw new Error(tr("独立实机伴侣窗口仅在桌面客户端或 Android 客户端可用"));
   }
+  const credentials = await getCloudCredentials(connection.id);
   await invoke<NativeCompanionSummary>('cloud_tavern_open', {
     options: {
       connectionId: connection.id,
@@ -226,9 +227,31 @@ export async function openCloudCompanionWindow(connection: STCloudConnection): P
       baseUrl: connection.baseUrl,
       keepAlive: connection.keepAlive,
       locale: getLocale(),
+      basicUsername: credentials.basicUsername,
+      basicPassword: credentials.basicPassword,
+      accountHandle: connection.accountHandle,
+      accountPassword: credentials.accountPassword,
     },
   });
   return getCloudCompanionStatus();
+}
+
+export async function notifyCloudCompanionCapsule(
+  connectionId: string,
+  status: 'working' | 'success' | 'info' | 'error',
+  message: string,
+): Promise<void> {
+  if (!isTauri() || !message.trim()) return;
+  try {
+    await invoke('cloud_tavern_command', {
+      connectionId,
+      action: 'notify-capsule',
+      payload: { status, message },
+      timeoutMs: 3_000,
+    });
+  } catch {
+    // 窗口已关闭或正在跳转时忽略提示回传，不影响主窗口本地保存与通知
+  }
 }
 
 export async function closeCloudCompanionWindow(): Promise<void> {

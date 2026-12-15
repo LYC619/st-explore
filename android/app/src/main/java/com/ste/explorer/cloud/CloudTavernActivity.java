@@ -41,6 +41,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -60,6 +62,8 @@ public final class CloudTavernActivity extends AppCompatActivity {
 
     private StaticCachePolicy.SiteScope scope;
     private StaticCacheStore cacheStore;
+    private final ExecutorService cacheWorker = Executors.newSingleThreadExecutor();
+    private volatile boolean clearingCache;
     private StaticCacheInterceptor interceptor;
     private JSONObject credentials = new JSONObject();
 
@@ -94,7 +98,7 @@ public final class CloudTavernActivity extends AppCompatActivity {
         }
 
         File cacheRoot = new File(getFilesDir(), "cloud_tavern_cache");
-        cacheStore = new StaticCacheStore(cacheRoot);
+        cacheStore = StaticCacheStore.shared(cacheRoot);
         interceptor = new StaticCacheInterceptor(cacheStore);
 
         if (connectionId != null && !connectionId.trim().isEmpty()) {
@@ -275,6 +279,7 @@ public final class CloudTavernActivity extends AppCompatActivity {
             @Nullable
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (clearingCache) return null;
                 return interceptor.intercept(request, scope, userAgent, credentials, listener);
             }
 
@@ -293,10 +298,10 @@ public final class CloudTavernActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                CookieManager.getInstance().flush();
-                if (cacheStore != null) {
-                    cacheStore.flush();
-                }
+                if (cacheWorker.isShutdown()) return;
+                CookieManager cookies = CookieManager.getInstance();
+                cacheWorker.execute(cookies::flush);
+                flushCache();
                 updateStatusText();
             }
         });
@@ -337,6 +342,7 @@ public final class CloudTavernActivity extends AppCompatActivity {
     }
 
     private void reloadPage() {
+        if (clearingCache || webView == null) return;
         hitCount.set(0);
         storedCount.set(0);
         failedCount.set(0);
@@ -344,11 +350,43 @@ public final class CloudTavernActivity extends AppCompatActivity {
         webView.reload();
     }
 
+    private void flushCache() {
+        if (cacheStore != null && !cacheWorker.isShutdown()) cacheWorker.execute(cacheStore::flush);
+    }
+
+    private void clearCacheAndReload() {
+        if (clearingCache || webView == null || cacheWorker.isShutdown()) return;
+        clearingCache = true;
+        webView.stopLoading();
+        statusView.setText("正在清理本机界面缓存…");
+        cacheWorker.execute(() -> {
+            try {
+                cacheStore.clearSite(scope.siteHash);
+            } catch (IOException | RuntimeException failure) {
+                runOnUiThread(() -> finishCacheClear(false));
+                return;
+            }
+            runOnUiThread(() -> finishCacheClear(true));
+        });
+    }
+
+    private void finishCacheClear(boolean cleared) {
+        clearingCache = false;
+        if (isFinishing() || isDestroyed() || webView == null) return;
+        if (cleared) {
+            Toast.makeText(this, "已清空本机界面缓存，正在重新拉取…", Toast.LENGTH_SHORT).show();
+            reloadPage();
+        } else {
+            statusView.setText("缓存未清完，请点刷新或稍后再试");
+            Toast.makeText(this, "没能清完界面缓存，请点刷新继续使用，稍后再试。", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void showMoreMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(Menu.NONE, MENU_COLLAPSE_BAR, 1, "收起顶栏（沉浸聊天）");
-        menu.getMenu().add(Menu.NONE, MENU_RELOAD, 2, "刷新页面");
-        menu.getMenu().add(Menu.NONE, MENU_CLEAR_CACHE, 3, "清空本机界面缓存并重载");
+        menu.getMenu().add(Menu.NONE, MENU_RELOAD, 2, "刷新页面").setEnabled(!clearingCache);
+        menu.getMenu().add(Menu.NONE, MENU_CLEAR_CACHE, 3, "清空本机界面缓存并重载").setEnabled(!clearingCache);
         menu.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == MENU_COLLAPSE_BAR) {
@@ -361,13 +399,7 @@ public final class CloudTavernActivity extends AppCompatActivity {
                 return true;
             }
             if (id == MENU_CLEAR_CACHE) {
-                try {
-                    cacheStore.clearSite(scope.siteHash);
-                    Toast.makeText(this, "已清空本机界面缓存，正在重新拉取…", Toast.LENGTH_SHORT).show();
-                    reloadPage();
-                } catch (IOException e) {
-                    Toast.makeText(this, "清空缓存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
-                }
+                clearCacheAndReload();
                 return true;
             }
             return false;
@@ -380,7 +412,7 @@ public final class CloudTavernActivity extends AppCompatActivity {
         final int stored = storedCount.get();
         final int failed = failedCount.get();
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed() || clearingCache || webView == null) return;
             String text;
             if (stored > 0 && hits == 0) {
                 text = "首次存本机界面中 " + stored + " 项" + (failed > 0 ? "（" + failed + " 项重试中）" : "");
@@ -419,17 +451,14 @@ public final class CloudTavernActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
-        if (cacheStore != null) {
-            cacheStore.flush();
-        }
+        flushCache();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
-        if (cacheStore != null) {
-            cacheStore.flush();
-        }
+        flushCache();
+        cacheWorker.shutdown();
         if (fileUploadCallback != null) {
             fileUploadCallback.onReceiveValue(null);
             fileUploadCallback = null;

@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAllArchiveStories, getAllCharacters } from '@/lib/archive-db';
+import { deleteArchiveStory, getAllArchiveStories, getAllCharacters } from '@/lib/archive-db';
 import { embedCharaInPng } from '@/lib/png-writer';
 import { bytesToBase64 } from '@/lib/utils';
 import { setActiveVault } from '@/lib/vault/active';
@@ -12,6 +12,7 @@ import {
   resetCloudConnectionsMemoryForTest,
   saveCloudConnection,
   createSTCloudClient,
+  STE_LIBRARY_UPDATED_EVENT,
   type STCloudRawRequest,
   type STCloudRawResponse,
   type STCloudTransport,
@@ -204,6 +205,118 @@ describe('云酒馆胶囊桥接与故事页追更/推回真实交互', () => {
     expect(notification?.description).not.toContain('若实机窗口');
   });
 
+  const chatEvent = { connectionId: 'conn_ui', action: 'pull-current-chat', avatar: '菲伦.png', chatFile: '旅途日记' } as const;
+
+  async function shareClient() {
+    const context = await cloudRuntime.resolveCloudClient(chatEvent.connectionId);
+    vi.mocked(cloudRuntime.resolveCloudClient).mockResolvedValue(context);
+    return context.client;
+  }
+
+  it('空对话、仅有开头的抢救内容和不完整的追更都不能写入故事', async () => {
+    const valid = [...remoteChatLines];
+    remoteChatLines = [];
+    await expect(handleCloudCapsuleAction(chatEvent)).rejects.toThrow('楼层');
+    await expect(handleCloudCapsuleAction({ ...chatEvent, action: 'rescue-live-chat', liveJsonl: valid[0] })).rejects.toThrow('楼层');
+    expect(await getAllArchiveStories()).toHaveLength(0);
+    expect(await getAllCharacters()).toHaveLength(0);
+    remoteChatLines = valid;
+    await handleCloudCapsuleAction(chatEvent);
+    remoteChatLines = [valid[0], '{', valid[2]];
+    await expect(handleCloudCapsuleAction(chatEvent)).rejects.toThrow('楼层');
+    expect((await getAllArchiveStories())[0].session.messages).toHaveLength(2);
+  });
+
+  it.each(['pull-current-chat', 'pull-current-character'] as const)('%s 遇到无法解析的卡片时保留对话并明确提示未绑定', async action => {
+    const client = await shareClient();
+    vi.spyOn(client, 'fetchCharacterPngBase64').mockResolvedValue(bytesToBase64(TINY_PNG));
+    const outcome = await handleCloudCapsuleAction({ ...chatEvent, action });
+    expect(outcome.partial).toBe(true);
+    expect(outcome.description).toContain('未绑定的暂存记录');
+    expect(await getAllCharacters()).toHaveLength(0);
+    const stories = await getAllArchiveStories();
+    expect(stories).toHaveLength(1);
+    expect(stories[0].characterId).toBeFalsy();
+    expect(stories[0].session.messages).toHaveLength(2);
+  });
+
+  it('已有角色的新对话即使还不在列表中也保留多本世界书和待补关联', async () => {
+    const client = await shareClient();
+    await handleCloudCapsuleAction(chatEvent);
+    const overview = await client.fetchOverview();
+    vi.spyOn(client, 'fetchOverview').mockResolvedValue({ ...overview, worldNames: ['WB', 'WB2'] });
+    vi.spyOn(client, 'fetchWorldbookText').mockResolvedValue(JSON.stringify({ entries: {} }));
+    const png = vi.spyOn(client, 'fetchCharacterPngBase64');
+    remoteChatLines[0] = JSON.stringify({ chat_metadata: { world_info: ['WB', 'WB2', 'missing'] } });
+    const outcome = await handleCloudCapsuleAction({ ...chatEvent, chatFile: 'second.jsonl' });
+    expect(png).not.toHaveBeenCalled();
+    expect(outcome.partial).toBe(true);
+    expect(outcome.title).toContain('对话已保存');
+    expect(outcome.description).toContain('1 处世界书');
+    expect(outcome.description).not.toContain('0 项');
+    expect(outcome.description).toContain('收录当前角色与世界书');
+    const stories = await getAllArchiveStories();
+    expect(stories).toHaveLength(2);
+    const second = stories.find(story => story.sourcePath?.endsWith('/second.jsonl'))!;
+    expect(second.characterId).toBe((await getAllCharacters())[0].id);
+    expect(second.assets?.filter(ref => ref.relations?.includes('chat'))).toHaveLength(2);
+    expect(second.unresolvedAssets).toMatchObject([{ name: 'missing', relation: 'chat' }]);
+  });
+
+  it('收录角色时只有一篇对话读不到，不提示缺少世界书', async () => {
+    remoteChatLines = [remoteChatLines[0]];
+    const outcome = await handleCloudCapsuleAction({ ...chatEvent, action: 'pull-current-character' });
+    expect(outcome.partial).toBe(true);
+    expect(outcome.description).toContain('1 项');
+    expect(outcome.description).not.toContain('0 处');
+    expect(await getAllCharacters()).toHaveLength(1);
+    expect(await getAllArchiveStories()).toHaveLength(0);
+  });
+
+  it('重复收录没有改动时不触发刷新，合并新楼层后只通知一次对应故事', async () => {
+    await handleCloudCapsuleAction(chatEvent);
+    const [story] = await getAllArchiveStories();
+    const updated = vi.fn();
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, updated);
+    try {
+      await handleCloudCapsuleAction(chatEvent);
+      expect(updated).not.toHaveBeenCalled();
+      remoteChatLines.push(JSON.stringify({ name: 'User', is_user: true, mes: 'New', send_date: 1700000003000 }));
+      await handleCloudCapsuleAction(chatEvent);
+      expect(updated).toHaveBeenCalledTimes(1);
+      expect(updated.mock.calls[0][0].detail.storyId).toBe(story.id);
+      await handleCloudCapsuleAction(chatEvent);
+      expect(updated).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, updated);
+    }
+  });
+
+  it('拉取中移入回收站的故事不报成功，也不重建副本', async () => {
+    const client = await shareClient();
+    await handleCloudCapsuleAction(chatEvent);
+    const [story] = await getAllArchiveStories();
+    const fetchChat = client.fetchChatJsonl.bind(client);
+    vi.spyOn(client, 'fetchChatJsonl').mockImplementationOnce(async (...args) => {
+      await deleteArchiveStory(story.id, { deleteFiles: false });
+      remoteChatLines.push(JSON.stringify({ is_user: true, mes: 'extra' }));
+      return fetchChat(...args);
+    });
+    await expect(handleCloudCapsuleAction(chatEvent)).rejects.toThrow('回收站');
+    expect(await getAllArchiveStories()).toHaveLength(0);
+  });
+
+  it('拉取中切换库不会把收录写入新的库', async () => {
+    const client = await shareClient();
+    vi.spyOn(client, 'fetchChatJsonl').mockImplementationOnce(async () => {
+      setActiveVault(createVault(createMemFs()));
+      return remoteChatLines.join('\n');
+    });
+    await expect(handleCloudCapsuleAction(chatEvent)).rejects.toThrow('切换');
+    expect(await getAllArchiveStories()).toHaveLength(0);
+    expect(await getAllCharacters()).toHaveLength(0);
+  });
+
   it('胶囊动作可一键收录当前对话并在断网时将网页内存对话抢救入库', async () => {
     const pullRes = await handleCloudCapsuleAction({
       connectionId: 'conn_ui',
@@ -286,5 +399,116 @@ describe('云酒馆胶囊桥接与故事页追更/推回真实交互', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 40)); });
     expect(currentStory.session.messages).toHaveLength(3);
     expect(currentStory.session.messages[2].content).toBe('新冒出来的第三楼剧情');
+  });
+
+  it('胶囊收录当前对话只拉目标对话、触发列表刷新事件，且桌面打开伴侣窗会带上已存账密', async () => {
+    const exportedFiles: string[] = [];
+    const conn = {
+      id: 'conn_fast',
+      name: '带账密云酒馆',
+      baseUrl: 'https://fast.example.com',
+      accountHandle: 'frieren',
+      keepAlive: true,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    vi.spyOn(cloudConnections, 'getCloudCredentials').mockResolvedValue({
+      basicUsername: 'proxyUser',
+      basicPassword: 'proxyPass',
+      accountPassword: 'stPassword',
+    });
+    const fastClient = createSTCloudClient({
+      connectionId: conn.id,
+      transport: {
+        mode: 'companion-window',
+        async request(req) {
+          if (req.path === '/api/settings/get') {
+            return { status: 200, headers: {}, data: { settings: '{}', world_names: [], openai_setting_names: [], openai_settings: [] } };
+          }
+          if (req.path === '/api/characters/all') {
+            return { status: 200, headers: {}, data: [{ name: '菲伦', avatar: '菲伦.png', chat_size: 256, date_last_chat: 1700000002000 }] };
+          }
+          if (req.path === '/api/characters/export') {
+            return { status: 200, headers: {}, data: makePng('菲伦') };
+          }
+          if (req.path === '/api/characters/chats') {
+            return {
+              status: 200,
+              headers: {},
+              data: [
+                { file_name: '旅途日记.jsonl', file_size: 256, chat_items: 2 },
+                { file_name: '无关旧聊天.jsonl', file_size: 512, chat_items: 20 },
+              ],
+            };
+          }
+          if (req.path === '/api/chats/export') {
+            const body = req.body as { file?: string };
+            if (body?.file) exportedFiles.push(body.file);
+            return { status: 200, headers: {}, data: { result: remoteChatLines.join('\n') } };
+          }
+          return { status: 404, headers: {}, data: {} };
+        },
+      },
+    });
+    vi.spyOn(cloudRuntime, 'resolveCloudClient').mockResolvedValue({
+      connection: conn,
+      client: fastClient,
+      companion: {
+        open: true,
+        connectionId: conn.id,
+        origin: 'https://fast.example.com',
+        ready: true,
+        generating: false,
+        currentAvatar: '菲伦.png',
+        currentCharacterName: '菲伦',
+        currentChat: '旅途日记',
+        currentFloors: 2,
+      },
+    });
+
+    let updatedEvents = 0;
+    const onUpdated = () => { updatedEvents += 1; };
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, onUpdated);
+    try {
+      await handleCloudCapsuleAction({
+        connectionId: conn.id,
+        action: 'pull-current-chat',
+        avatar: '菲伦.png',
+        characterName: '菲伦',
+        chatFile: '旅途日记',
+      });
+    } finally {
+      window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, onUpdated);
+    }
+
+    expect(exportedFiles).toEqual(['旅途日记.jsonl']);
+    expect(updatedEvents).toBe(1);
+    expect(await getAllArchiveStories()).toHaveLength(1);
+
+    // 验证桌面端打开伴侣窗时传入已保存的 Basic Auth 与酒馆账密
+    vi.spyOn(appRuntime, 'isTauri').mockReturnValue(true);
+    vi.spyOn(appRuntime, 'isCapacitor').mockReturnValue(false);
+    const invokeSpy = vi.fn(async (cmd: string) => {
+      if (cmd === 'cloud_tavern_open' || cmd === 'cloud_tavern_status') {
+        return { open: true, connectionId: conn.id, origin: 'https://fast.example.com' };
+      }
+      if (cmd === 'cloud_tavern_command') return { ready: true };
+      return null;
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: invokeSpy });
+    await cloudRuntime.openCloudCompanionWindow(conn);
+    expect(invokeSpy).toHaveBeenCalledWith(
+      'cloud_tavern_open',
+      expect.objectContaining({
+        options: expect.objectContaining({
+          connectionId: conn.id,
+          basicUsername: 'proxyUser',
+          basicPassword: 'proxyPass',
+          accountHandle: 'frieren',
+          accountPassword: 'stPassword',
+        }),
+      }),
+      undefined,
+    );
   });
 });

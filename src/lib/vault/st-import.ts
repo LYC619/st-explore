@@ -622,7 +622,10 @@ export interface STImportPlan {
   /** 导入说明中展示的来源名称；zip 临时目录不应暴露给用户时使用。 */
   sourceLabel?: string;
   /** 勾选的角色（连带各自勾选的聊天） */
-  characters: Array<Pick<STScanCharacter, 'name' | 'pngPath'> & { chats: Array<Pick<STScanChat, 'name' | 'path'>> }>;
+  characters: Array<Pick<STScanCharacter, 'name' | 'pngPath'> & {
+    chats: Array<Pick<STScanChat, 'name' | 'path'>>;
+    bindChatsToExistingId?: string;
+  }>;
   /** 勾选的散聊天 → 未绑定故事（进 临时/） */
   strayChats: Array<Pick<STScanChat, 'name' | 'path'>>;
   worldbooks: Array<Pick<STScanWorldbook, 'name' | 'path' | 'modifiedAt'>>;
@@ -1132,7 +1135,11 @@ export async function importSelected(
     const srcKey = sourcePathKey(src);
     let character = charBySource.get(srcKey);
     let charId = character?.id;
-    if (character) {
+    if (c.bindChatsToExistingId) {
+      if (charId !== c.bindChatsToExistingId) {
+        throw new Error(tr("本地角色卡已变动，请回到角色库确认后重新收录对话。"));
+      }
+    } else if (character) {
       summary.skipped++; // 卡已导入过：不重复建，但名下新聊天仍绑到原角色
       detail({ status: 'skipped', kind: '角色卡', name: c.name, sourcePath: src });
       let primaryOverride: string | null | undefined;

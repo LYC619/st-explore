@@ -24,7 +24,7 @@ import java.io.IOException;
 public final class CloudTavernPlugin extends Plugin {
 
     private StaticCacheStore getCacheStore() {
-        return new StaticCacheStore(new File(getContext().getFilesDir(), "cloud_tavern_cache"));
+        return StaticCacheStore.shared(new File(getContext().getFilesDir(), "cloud_tavern_cache"));
     }
 
     private CloudCredentialStore getCredentialStore() throws IOException {

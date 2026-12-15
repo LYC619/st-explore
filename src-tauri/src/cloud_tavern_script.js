@@ -48,7 +48,9 @@
       rescue: '抢救内存对话到本地库',
       keepAlive: '防容器休眠保活',
       collapse: '收起',
-      sent: '已通知拾忆主窗口处理',
+      sent: '正在通知拾忆主窗口收录…',
+      autoLoggingIn: '正在使用已保存的账密自动登录…',
+      autoLoginFailed: '自动登录未通过，请检查账密或手动登录',
       noChar: '请先在酒馆里选定一个角色',
       noChat: '当前还没有打开的单人对话',
       groupUnsupported: '当前打开的是群聊，暂仅支持将单人角色对话收进拾忆',
@@ -66,7 +68,9 @@
       rescue: 'Rescue in-memory chat',
       keepAlive: 'Keep cloud container awake',
       collapse: 'Hide',
-      sent: 'Sent to ST Explorer window',
+      sent: 'Sending to ST Explorer…',
+      autoLoggingIn: 'Signing in with saved credentials…',
+      autoLoginFailed: 'Auto sign-in failed — check credentials or sign in manually',
       noChar: 'Select a character in Tavern first',
       noChat: 'No active character chat open',
       groupUnsupported: 'Group chats are not supported yet — switch to a solo chat first',
@@ -434,6 +438,66 @@
     }, 180000);
   }
 
+  function isLoginPageDom() {
+    if (document.body && document.body.classList && document.body.classList.contains('login')) return true;
+    if (document.getElementById('loginButton') && document.getElementById('userPassword')) return true;
+    return /\/login(?:\.html)?$/i.test(window.location.pathname || '');
+  }
+
+  let autoLoginRequested = false;
+  function maybeRequestAutoLogin() {
+    if (autoLoginRequested || !matchesAllowedScope() || !isLoginPageDom()) return;
+    autoLoginRequested = true;
+    postToHost(jsonStringify({
+      token: BOOT.replyToken,
+      kind: 'login-ready',
+    }));
+  }
+
+  async function performAutoLogin(payload) {
+    const handle = payload && typeof payload.handle === 'string' ? payload.handle.trim() : '';
+    const password = payload && typeof payload.password === 'string' ? payload.password : '';
+    if (!handle || !password) return { ok: false, reason: 'missing-credentials' };
+    try {
+      flashNotice(text('autoLoggingIn'), 'working', 0);
+      const csrfRes = await nativeFetch(resolveApiUrl('/csrf-token'), {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!csrfRes.ok) {
+        flashNotice(text('autoLoginFailed'), 'error', 6500);
+        return { ok: false, reason: 'csrf-failed' };
+      }
+      const csrfJson = await csrfRes.json();
+      const token = csrfJson && typeof csrfJson.token === 'string' ? csrfJson.token : '';
+      const loginRes = await nativeFetch(resolveApiUrl('/api/users/login'), {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: objectAssign(
+          { 'Content-Type': 'application/json' },
+          token ? { 'X-CSRF-Token': token } : {}
+        ),
+        body: jsonStringify({ handle, password }),
+      });
+      if (loginRes.ok) {
+        const home = String(BOOT.baseUrl || window.location.origin).replace(/\/+$/, '') + '/';
+        window.location.replace(home);
+        return { ok: true };
+      }
+      const handleInput = document.getElementById('userHandle');
+      if (handleInput && 'value' in handleInput && !handleInput.value) {
+        handleInput.value = handle;
+      }
+      flashNotice(text('autoLoginFailed'), 'error', 6500);
+      return { ok: false, status: loginRes.status };
+    } catch (_) {
+      flashNotice(text('autoLoginFailed'), 'error', 6500);
+      return { ok: false, reason: 'network-error' };
+    }
+  }
+
   wv.addEventListener('message', function (event) {
     if (!matchesAllowedScope()) return;
     let msg = event.data;
@@ -453,6 +517,17 @@
       if (action === 'reload-active') return reloadActiveIfMatched(payload);
       if (action === 'refresh-assets') return refreshCompanionAssets(payload);
       if (action === 'open-target') return openTargetInTavern(payload);
+      if (action === 'auto-login') return performAutoLogin(payload);
+      if (action === 'notify-capsule') {
+        const statusKind = payload && typeof payload.status === 'string' ? payload.status : 'info';
+        const message = payload && typeof payload.message === 'string' ? payload.message : '';
+        if (message) {
+          expanded = true;
+          renderCapsule();
+          flashNotice(message, statusKind, statusKind === 'working' ? 0 : 6500);
+        }
+        return { ok: true };
+      }
       if (action === 'set-prefs') {
         if (typeof payload.keepAlive === 'boolean') {
           keepAlive = payload.keepAlive;
@@ -466,8 +541,8 @@
       }
       throw new Error('Unknown companion action: ' + String(action));
     }).then(
-      function (res) { sendReply(id, true, res, null); },
-      function (err) { sendReply(id, false, null, err && err.message ? err.message : String(err)); }
+      function (res) { if (id) sendReply(id, true, res, null); },
+      function (err) { if (id) sendReply(id, false, null, err && err.message ? err.message : String(err)); }
     );
   });
 
@@ -475,14 +550,21 @@
   let shadowRefs = null;
   let noticeTimer = null;
 
-  function flashNotice(msg) {
+  function flashNotice(msg, kind, durationMs) {
     if (!shadowRefs || !shadowRefs.notice) return;
-    shadowRefs.notice.textContent = msg;
-    shadowRefs.notice.style.display = 'block';
+    const el = shadowRefs.notice;
+    el.textContent = msg;
+    el.className = 'notice' + (kind === 'success' ? ' ok' : kind === 'error' ? ' err' : '');
+    el.style.display = 'block';
     if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(function () {
-      if (shadowRefs && shadowRefs.notice) shadowRefs.notice.style.display = 'none';
-    }, 2600);
+    const ms = typeof durationMs === 'number' ? durationMs : 3200;
+    if (ms > 0) {
+      noticeTimer = setTimeout(function () {
+        if (shadowRefs && shadowRefs.notice) shadowRefs.notice.style.display = 'none';
+      }, ms);
+    } else {
+      noticeTimer = null;
+    }
   }
 
   let renderCapsule = function () {};
@@ -508,7 +590,9 @@
       '.act{width:100%;text-align:left;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.1);background:rgba(255,255,255,0.05);color:#f5efe6;font-size:12px;cursor:pointer;transition:background .15s ease,border-color .15s ease;}',
       '.act:hover{background:rgba(214,179,120,0.16);border-color:rgba(214,179,120,0.5);}',
       '.row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;color:#d6d3d1;font-size:11px;}',
-      '.notice{display:none;padding:6px 8px;border-radius:6px;background:rgba(214,179,120,0.18);color:#f3dfc1;font-size:11px;line-height:1.35;}',
+      '.notice{display:none;padding:6px 8px;border-radius:6px;background:rgba(214,179,120,0.18);color:#f3dfc1;font-size:11px;line-height:1.35;word-break:break-word;}',
+      '.notice.ok{background:rgba(52,168,83,0.22);color:#c7f0d2;}',
+      '.notice.err{background:rgba(220,38,38,0.25);color:#fecaca;}',
     ].join('');
 
     const pillBtn = document.createElement('button');
@@ -618,7 +702,7 @@
         characterName: st.currentCharacterName,
         chatFile: st.currentChat,
       });
-      flashNotice(text('sent'));
+      flashNotice(text('sent'), 'working', 0);
     });
     pullCharBtn.addEventListener('click', function (ev) {
       if (!ev.isTrusted) return;
@@ -636,7 +720,7 @@
         characterName: st.currentCharacterName,
         chatFile: st.currentChat,
       });
-      flashNotice(text('sent'));
+      flashNotice(text('sent'), 'working', 0);
     });
     rescueBtn.addEventListener('click', function (ev) {
       if (!ev.isTrusted) return;
@@ -649,7 +733,7 @@
       try {
         liveJsonl = serializeInMemoryChat();
       } catch (err) {
-        flashNotice(err && err.message ? err.message : text('oversized'));
+        flashNotice(err && err.message ? err.message : text('oversized'), 'error', 6000);
         return;
       }
       if (!liveJsonl) {
@@ -662,7 +746,7 @@
         chatFile: st.currentChat,
         liveJsonl,
       });
-      flashNotice(text('sent'));
+      flashNotice(text('sent'), 'working', 0);
     });
 
     renderCapsule = function () {
@@ -682,10 +766,15 @@
     renderCapsule();
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mountCapsule, { once: true });
-  } else {
+  function onDomReady() {
     mountCapsule();
+    maybeRequestAutoLogin();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+  } else {
+    onDomReady();
   }
 
   uiPollTimer = setInterval(function () {

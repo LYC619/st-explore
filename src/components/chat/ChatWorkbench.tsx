@@ -57,6 +57,7 @@ interface ChatWorkbenchProps {
   favorites: string[];
   settings: ExportSettings;
   onSessionChange?: (next: ChatSession) => void;
+  onSessionMutation?: (edit: (current: ChatSession) => ChatSession) => void;
   onMarkersChange?: (next: ChapterMarker[]) => void;
   onFavoritesChange: (next: string[]) => void;
   onSettingsChange: (next: ExportSettings) => void;
@@ -79,7 +80,7 @@ interface ChatWorkbenchProps {
 export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>(function ChatWorkbench(
   {
     session, markers, favorites, settings,
-    onSessionChange, onMarkersChange, onFavoritesChange, onSettingsChange,
+    onSessionChange, onSessionMutation, onMarkersChange, onFavoritesChange, onSettingsChange,
     onFloorChange, initialFloor, titleBadge, toolbarExtras, onReset, readerMode,
     readerStickyTop = 0,
     recordContext,
@@ -107,8 +108,9 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
   useEffect(() => { favoritesRef.current = favorites; }, [favorites]);
   const mutateSession = useCallback((fn: (cur: ChatSession) => ChatSession) => {
     if (readerMode) return;
-    onSessionChange?.(fn(sessionRef.current));
-  }, [onSessionChange, readerMode]);
+    if (onSessionMutation) onSessionMutation(fn);
+    else onSessionChange?.(fn(sessionRef.current));
+  }, [onSessionChange, onSessionMutation, readerMode]);
   const mutateMarkers = useCallback((fn: (cur: ChapterMarker[]) => ChapterMarker[]) => {
     if (readerMode) return;
     onMarkersChange?.(fn(markersRef.current));
@@ -276,7 +278,9 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
     const prevMessage = sessionRef.current.messages.find((msg) => msg.id === synced.id);
     mutateSession((cur) => ({
       ...cur,
-      messages: cur.messages.map((msg) => (msg.id === synced.id ? synced : msg)),
+      messages: cur.messages.map((msg) => msg.id === synced.id
+        ? syncEditedMessage({ ...msg, content: synced.content, name: synced.name, role: synced.role })
+        : msg),
     }));
     if (!prevMessage) return;
     const changed =
@@ -485,27 +489,33 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
       toast({ title: tr("没有已启用的正则规则"), variant: 'destructive' });
       return;
     }
-    const prevMessages = cur.messages;
     const prevRules = settings.regexRules;
-    let changed = 0;
-    const nextMessages = cur.messages.map((msg, index) => {
+    const changes = new Map<string, { before: string; after: string }>();
+    cur.messages.forEach((msg, index) => {
       const next = applyRegexRules(msg.content, activeRules, msg.role === 'user', cur.messages.length - index - 1).trim();
-      if (next === msg.content) return msg;
-      changed++;
-      return syncEditedMessage({ ...msg, content: next });
+      if (next !== msg.content) changes.set(msg.id, { before: msg.content, after: next });
     });
+    const changed = changes.size;
     if (changed === 0) {
       toast({ title: tr("没有需要修改的楼层"), description: tr("当前启用的规则对原文没有产生改动") });
       return;
     }
-    mutateSession((c) => ({ ...c, messages: nextMessages }));
+    const applyChanges = (target: 'before' | 'after') => mutateSession(current => ({
+      ...current,
+      messages: current.messages.map(message => {
+        const change = changes.get(message.id);
+        if (!change || message.content !== change[target === 'before' ? 'after' : 'before']) return message;
+        return syncEditedMessage({ ...message, content: change[target] });
+      }),
+    }));
+    applyChanges('after');
     handleGlobalSettingsChange({ ...settings, regexRules: prevRules.map((r) => (r.disabled ? r : { ...r, disabled: true })) });
     showUndoToast(scopeUndo => toast({
       title: tr("已将正则结果写入 {{v0}} 个楼层的原文", { v0: changed }),
       description: tr("用过的规则已自动停用；持久化与导出均使用新文本"),
       action: (
         <ToastAction altText={tr("撤销应用")} onClick={scopeUndo(() => {
-          mutateSession((c) => ({ ...c, messages: prevMessages }));
+          applyChanges('before');
           handleGlobalSettingsChange({ ...settings, regexRules: prevRules });
         })}>{tr("撤销")}</ToastAction>
       ),
@@ -555,7 +565,7 @@ export const ChatWorkbench = forwardRef<ChatWorkbenchHandle, ChatWorkbenchProps>
                 showOOC={showOOC}
                 onShowHidden={setShowHidden}
                 onShowOOC={setShowOOC}
-                onApply={!readerMode && onSessionChange ? (start, end, hidden) => {
+                onApply={!readerMode && (onSessionMutation || onSessionChange) ? (start, end, hidden) => {
                   mutateSession((current) => setManualHiddenRange(current, start, end, hidden));
                   toast({ title: hidden ? tr("已设置范围手动隐藏") : tr("已取消范围手动隐藏"), description: tr("系统、OOC 和记忆插件管理的隐藏保持不变。") });
                 } : undefined}

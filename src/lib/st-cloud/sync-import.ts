@@ -2,6 +2,7 @@ import { tr } from '@/lib/i18n';
 import { parseJsonl } from '@/lib/adapters/st/chat-jsonl';
 import { extractCharacterFromPngBuffer } from '@/lib/png-parser';
 import { createMemFs, type VaultFs } from '@/lib/vault/fs';
+import { getVaultEpoch } from '@/lib/vault/active';
 import {
   importSelected,
   scanSTUserDir,
@@ -65,14 +66,23 @@ function extractWorldFromPngBase64(pngBase64: string): string | null {
   }
 }
 
-function extractWorldFromChatJsonl(jsonlText: string): string | null {
+export function requireCloudChat(jsonl: string) {
+  const parsed = parseJsonl(jsonl);
+  if (parsed.diagnostics.invalidLines || !parsed.messages.some(message => typeof message.content === 'string' && message.content.trim())) {
+    throw new Error(tr("没能读到完整的对话楼层，请在云酒馆打开对话，等保存完成后重试。"));
+  }
+  return parsed;
+}
+
+function extractWorldsFromChatJsonl(jsonlText: string): string[] {
   try {
     const firstLine = jsonlText.split(/\r?\n/).find(line => line.trim().length > 0);
-    if (!firstLine) return null;
+    if (!firstLine) return [];
     const header = JSON.parse(firstLine) as { chat_metadata?: { world_info?: unknown } } | null;
-    return normalizeWorldRefName(header?.chat_metadata?.world_info);
+    const refs = header?.chat_metadata?.world_info;
+    return (Array.isArray(refs) ? refs : [refs]).map(normalizeWorldRefName).filter((name): name is string => !!name);
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -171,12 +181,13 @@ export async function materializeCloudSelection(
   overview: STCloudOverview,
   picks: STImportPicks,
   controls?: STImportControls,
+  options?: { onlyChatFiles?: readonly string[]; bindChatsToExistingId?: string },
 ): Promise<MaterializedCloudImport> {
   const signal = controls?.signal;
   throwIfAborted(signal);
   const memFs = createMemFs();
 
-  if (overview.sanitizedSettingsText) {
+  if (!options?.bindChatsToExistingId && overview.sanitizedSettingsText) {
     await memFs.writeText('settings.json', overview.sanitizedSettingsText);
   }
 
@@ -195,7 +206,7 @@ export async function materializeCloudSelection(
 
   const previewRelations = parsePreviewRelationships(overview.sanitizedSettingsText);
   const referencedWorldsLower = new Set<string>();
-  if (picks.settingsRelations) {
+  if (picks.settingsRelations && !options?.bindChatsToExistingId) {
     for (const wb of previewRelations.globalWorldbooks) {
       referencedWorldsLower.add(wb.toLowerCase());
     }
@@ -224,26 +235,29 @@ export async function materializeCloudSelection(
     CLOUD_PULL_CONCURRENCY,
     async (char) => {
       throwIfAborted(signal);
-      const [pngBase64, chats] = await Promise.all([
-        client.fetchCharacterPngBase64(char.avatar, char.name, signal),
-        client.fetchCharacterChats(char.avatar, signal),
+      const targeted = options?.onlyChatFiles;
+      const [pngBase64, chatsToPull] = await Promise.all([
+        options?.bindChatsToExistingId ? null : client.fetchCharacterPngBase64(char.avatar, char.name, signal),
+        targeted ? targeted.map(fileName => ({ fileName })) : client.fetchCharacterChats(char.avatar, signal),
       ]);
-      await memFs.writeBinary(`characters/${char.avatar}`, pngBase64);
-      if (picks.settingsRelations) {
-        const primaryWb = extractWorldFromPngBase64(pngBase64);
-        if (primaryWb) referencedWorldsLower.add(primaryWb.toLowerCase());
+      if (pngBase64 !== null) {
+        await memFs.writeBinary(`characters/${char.avatar}`, pngBase64);
+        if (picks.settingsRelations) {
+          const primaryWb = extractWorldFromPngBase64(pngBase64);
+          if (primaryWb) referencedWorldsLower.add(primaryWb.toLowerCase());
+        }
       }
       const charDir = char.avatar.replace(/\.png$/i, '');
       await mapCloudLimit(
-        chats,
+        chatsToPull,
         CLOUD_PULL_CONCURRENCY,
         async (chat) => {
           throwIfAborted(signal);
           const jsonl = await client.fetchChatJsonl(char.avatar, chat.fileName, signal);
+          if (targeted) requireCloudChat(jsonl);
           await memFs.writeText(`chats/${charDir}/${chat.fileName}`, jsonl);
           if (picks.settingsRelations) {
-            const chatWb = extractWorldFromChatJsonl(jsonl);
-            if (chatWb) referencedWorldsLower.add(chatWb.toLowerCase());
+            for (const name of extractWorldsFromChatJsonl(jsonl)) referencedWorldsLower.add(name.toLowerCase());
           }
         },
         signal,
@@ -294,22 +308,43 @@ export async function pullAndImportFromCloud(
   client: STCloudClient,
   overview: STCloudOverview,
   picks: STImportPicks,
-  options?: { sourceLabel?: string; controls?: STImportControls },
+  options?: { sourceLabel?: string; controls?: STImportControls; onlyChatFiles?: readonly string[]; bindChatsToExistingId?: string },
 ): Promise<STImportSummary> {
+  const epoch = getVaultEpoch();
   const controls = options?.controls;
-  const { fs, scan, expandedPicks } = await materializeCloudSelection(client, overview, picks, controls);
+  const { fs, scan, expandedPicks } = await materializeCloudSelection(
+    client,
+    overview,
+    picks,
+    controls,
+    options,
+  );
+  if (getVaultEpoch() !== epoch) {
+    throw new Error(tr("资料库已在同步途中切换，本次云端收录已停止"));
+  }
+  const characters = options?.bindChatsToExistingId
+    ? overview.characters.filter(char => picks.chars.has(`characters/${char.avatar}`)).map(char => {
+      const name = char.avatar.replace(/\.png$/i, '');
+      return {
+        name,
+        pngPath: `characters/${char.avatar}`,
+        chats: scan.strayChats.filter(chat => chat.characterDir === name),
+        bindChatsToExistingId: options.bindChatsToExistingId,
+      };
+    })
+    : scan.characters.filter(char => expandedPicks.chars.has(char.pngPath));
   return importSelected(
     fs,
     {
       stRoot: buildCloudRoot(client.connectionId),
       sourceLabel: options?.sourceLabel,
-      characters: scan.characters.filter(char => expandedPicks.chars.has(char.pngPath)),
+      characters,
       strayChats: scan.strayChats.filter(chat => expandedPicks.strays.has(chat.path)),
       worldbooks: scan.worldbooks.filter(wb => expandedPicks.wbs.has(wb.path)),
       presets: scan.presets.filter(preset => expandedPicks.presets.has(preset.path)),
       regex: expandedPicks.regex ? scan.regex : null,
       archives: [],
-      relationships: expandedPicks.settingsRelations ? scan.relationships : undefined,
+      relationships: expandedPicks.settingsRelations && !options?.bindChatsToExistingId ? scan.relationships : undefined,
       scanWarnings: scan.warnings,
     },
     controls,

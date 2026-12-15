@@ -8,6 +8,8 @@ import { setActiveVault } from '@/lib/vault/active';
 import { buildCharacterFromCard, buildStoryFromSession, getCharacter, getArchiveStory } from '@/lib/archive-db';
 import { clearToastsForModal } from '@/hooks/use-toast';
 import { normalizeCharacterCard } from '@/lib/png-parser';
+import { buildCloudSourcePath, createSTCloudClient, handleCloudCapsuleAction } from '@/lib/st-cloud';
+import * as cloudRuntime from '@/lib/st-cloud/runtime';
 
 // Only page chrome is omitted. Editors, routing, save queues and file repositories remain real.
 vi.mock('@/components/AppLayout', () => ({ AppLayout: ({ children, mobileDrawer }: { children?: React.ReactNode; mobileDrawer?: React.ReactNode }) => <div>{mobileDrawer}{children}</div> }));
@@ -106,6 +108,56 @@ it.each(['description', 'displayName', 'restoredDisplayName'] as const)('keeps n
   expect(description()).toHaveValue(newerValue);
   const savedUnload = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(savedUnload);
   expect(savedUnload.defaultPrevented).toBe(false);
+});
+
+it.each(['before-edit', 'draft', 'pending-save'] as const)('preserves capsule floors through a %s workbench edit and departure', async phase => {
+  const character = buildCharacterFromCard({ name: 'Actor', description: 'Synthetic' });
+  await vault.repo('characters').put(character);
+  const story = buildStoryFromSession({
+    id: 'cloud-session', title: 'Scene', createdAt: 1, character: { name: 'Actor' }, user: { name: 'User' },
+    messages: [{ id: 'm1', name: 'Actor', role: 'assistant', timestamp: 1700000000000, content: 'First', rawData: {} }],
+  }, character.id);
+  const connectionId = 'conn_ui';
+  story.sourcePath = buildCloudSourcePath(connectionId, 'chats/Actor/scene.jsonl');
+  await vault.repo('archiveStories').put(story);
+  const jsonl = [
+    { character_name: 'Actor', user_name: 'User', chat_metadata: {} },
+    { name: 'Actor', is_user: false, mes: 'First', send_date: 1700000000000 },
+    { name: 'User', is_user: true, mes: 'Second', send_date: 1700000001000 },
+  ].map(row => JSON.stringify(row)).join('\n');
+  const client = createSTCloudClient({ connectionId, transport: {
+    mode: 'companion-window',
+    async request(req) {
+      if (req.path !== '/api/chats/export') return { status: 404, headers: {}, data: {} };
+      return { status: 200, headers: {}, data: { result: jsonl } };
+    },
+  } });
+  vi.spyOn(cloudRuntime, 'resolveCloudClient').mockResolvedValue({
+    client,
+    connection: { id: connectionId, name: 'Test', baseUrl: 'https://example.com', createdAt: 1, updatedAt: 1, keepAlive: true },
+    companion: { open: true, ready: true, generating: false, connectionId, origin: 'https://example.com', currentAvatar: 'Actor.png', currentCharacterName: 'Actor', currentChat: 'scene', currentFloors: 2 },
+  });
+  const router = await mount(`/story/${story.id}`);
+  const edit = async () => {
+    await click(document.querySelector<HTMLElement>('[aria-label="编辑第 0 楼"]')!);
+    await enter(document.querySelector<HTMLTextAreaElement>('#content')!, 'Edited');
+  };
+  if (phase !== 'before-edit') await edit();
+  if (phase === 'pending-save') await click(button('保存修改'));
+  await act(async () => {
+    await handleCloudCapsuleAction({ connectionId, action: 'pull-current-chat', avatar: 'Actor.png', chatFile: 'scene' });
+  });
+  await settle();
+  expect(host.querySelector('[aria-label="编辑第 1 楼"]')).toBeTruthy();
+  if (phase === 'before-edit') await edit();
+  if (phase !== 'pending-save') {
+    expect(document.querySelector('#content')).toHaveValue('Edited');
+    await click(button('保存修改'));
+  }
+  await act(async () => { await router.navigate('/done'); });
+  await settle();
+  expect(router.state.location.pathname).toBe('/done');
+  expect((await getArchiveStory(story.id))!.session.messages.map(message => message.content)).toEqual(['Edited', 'Second']);
 });
 
 it.each(['back', 'direct', 'summary'] as const)('keeps the story draft on failed %s departure and saves before retry', async departure => {

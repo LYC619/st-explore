@@ -1,9 +1,11 @@
 # ST Explorer 当前状态
 
-## 2026-12-13 Android 云酒馆「极速伴侣窗口」Phase 1
-- 在 Android（Capacitor）端实现原生云酒馆伴侣窗口与静态资源永久缓存：`android/app/src/main/java/com/ste/explorer/cloud/` 新增 `CloudTavernPlugin`、`CloudTavernActivity`、`StaticCachePolicy`、`StaticCacheStore`、`StaticCacheInterceptor`、`CloudCredentialStore`（OkHttp 禁自动重定向、16 MB 单文件上限、单文件重试 + HTTP/1.1 降级 + 内存索引节流落盘 + 并发安全原子落盘 + 防误缓存 HTML 盾页 + 同源 CORS 响应头 + `EncryptedSharedPreferences` 加密凭据并排除系统备份 + 放行局域网 HTTP + 无 Basic Auth 时放行自定义 `Authorization` + 排除动态角色卡面与用户头像），在 `MainActivity.java` 注册并在 `AndroidManifest.xml` 声明独立 Activity。
-- 前端 `src/lib/st-cloud/` 拆分 `canUseCloudCompanionWindow()` 与 `canUseCloudDirectSync()`，新增 `capacitor-plugin.ts` 桥接，适配 `connections.ts`、`runtime.ts`、`CloudSTSettingsSection.tsx` 与 `CloudSTConnectionDialog.tsx` 并补齐 `en.json` 词条，手机端支持新增/编辑云酒馆、极速打开伴侣页、查看与清理本机界面缓存；桌面端既有直连与伴侣窗口逻辑未改动。
-- 已通过 `npm run i18n:check`（5,321 条）、`tsc --noEmit`、`eslint`、云酒馆 Vitest 单测 3 文件 13/13、`npm run build`、`npx cap sync android`；已补充 Android JUnit 单测（`StaticCachePolicyTest`、`StaticCacheStoreTest`），待在有 Gradle 缓存/CI 环境执行 `./gradlew testDebugUnitTest assembleDebug` 及用户真机 Wi-Fi 弱网/过盾实测。
+## 2026-12-15 云酒馆收录与 Android 缓存审查修复（未打包）
+- 修复工作台旧稿覆盖新楼层、桌面伴侣窗 3 处类型错误、空对话与坏卡误报、已有角色第二篇对话漏世界书、回收后误报同步成功、Android 清理与索引落盘阻塞界面。复核后精简部分收录提示，追更无变化时不再刷新，Android 清理失败后可重试。前端相关 19 文件 227 项、类型检查、定向 ESLint、英文提示检查与缓存模块 11 项单线程 JUnit 通过。桌面伴侣窗、Android 整体构建与真机操作待验，见[修复记录](2026-12-15-cloud-capsule-review-fixes.md)。
+
+## 2026-12-13 桌面端云酒馆实机窗口自动登录与胶囊反馈修复 + Android 极速伴侣窗口 Phase 1
+- **桌面端实机伴侣窗口修复（未打包）**：打开实机窗口时自动带上已保存的 HTTP Basic Auth（WebView2 `BasicAuthenticationRequested` 同源单次应答）与酒馆账号密码（登录页同源单次 `/api/users/login` 自动登录）；悬浮胶囊点击收录后，主窗口立刻弹处理进度并向小胶囊实时回传「收录中 / 成功 / 失败原因」，首次「收进拾忆（当前对话）」改为只拉当前对话不再全拉该角色全部历史聊天，收录完成后自动派发 `ste-library-updated` 刷新首页、角色库与角色页。Rust `cloud_tavern` 9/9 单测 + Clippy 0 警告、`i18n:check` 5,328 条、`tsc --noEmit`、`eslint` 与云酒馆 Vitest 3 文件 14/14 均通过。
+- **Android 极速伴侣窗口 Phase 1（已推送 `3129672`）**：在 Android（Capacitor）端实现原生云酒馆伴侣窗口与静态资源永久缓存：`android/app/src/main/java/com/ste/explorer/cloud/` 新增 `CloudTavernPlugin`、`CloudTavernActivity`、`StaticCachePolicy`、`StaticCacheStore`、`StaticCacheInterceptor`、`CloudCredentialStore`，CI（`.github/workflows/ci.yml`）已补充 `android` 自动单测与 Debug APK 产物上传；真机 Wi-Fi 弱网与过盾实测待用户验证。
 
 ## 2026-12-10 0.9.11 合并发布、安全收口与自动桌面快捷方式
 - 审查并收口 12-09/12-10 安全加固提交（`b1faadb`、`e765eb4`）：保留 Windows `MoveFileExW` 不覆盖改名、绝对写重解析点检查、备份导入随机独占临时目录、关闭 `withGlobalTauri` 与首屏主题外置 `public/theme-init.js`、云酒馆报错 URL 脱敏与 `Set-Cookie` 剥离、禁止外部直接打开 HTML/SVG 改为文件管理器显示；通过 `e7c1d77` 修复 3 处回归（放行前端 `.ste-control` 子路径仅禁整体搬动与绝对写、`tauri.conf.json` 恢复 `csp: null` 兼容内嵌酒馆与 `srcdoc` 沙箱、合并云酒馆会话锁并放行无 Basic Auth 时的自定义 `Authorization`、将 `STE_CLOUD_REDIRECT_SCOPE` 引导为实机窗口登录，补全 `http:default` 规则与 Windows 联接点单测）。
@@ -18,12 +20,12 @@
 
 11 月 21–23 日状态已归档：[补修前状态](history/2026-12-03-current-before-journey-followup.md)；更早见[11 月 26 日归档](history/2026-11-26-current-before-international.md)。
 
-更新：2026-12-13，Antigravity。这里是状态页；过程见执行记录，历史见归档。
+更新：2026-12-15，Codex。这里是状态页；过程见执行记录，历史见归档。
 
 ## 分支、版本与交付
 
-- 当前分支：`main`，已同步推送 `origin/main` 与注释标签 `v0.9.11`（指向 `d0384ba23a02`）。「五大核心库」设计草案仍保持未跟踪。
-- 应用版本：`0.9.11`（Android `versionCode 911`）；远端 `v0.9.11` 草稿 Release 工作流进行中，公开下载页待工作流完成后审核发布。
+- 当前分支：`main`，HEAD 与本地 `origin/main` 均为 `31296729cdf4`。12-13 桌面伴侣窗改动与 12-15 修复尚未提交；「五大核心库」设计草案仍保持未跟踪。
+- 应用版本：`0.9.11`（Android `versionCode 911`）；注释标签 `v0.9.11` 和 12-10 本机双包对应 `d0384ba23a02`，不包含本轮改动。
 - 最新本地体验包：[0.9.11 双包与使用说明](../../release/2026-12-10-v0-9-11/使用与体验更新.md)（`d0384ba23a02`、`dirty:false`、`packaged-not-run`），桌面快捷方式 `ST Explorer.lnk` 已自动更新指向该免安装版。12-09、12-03 及 11-28 历史包继续保留。
 - 本批含 NSIS 安装版与免安装版双包，文件大小／SHA256 与清单一致；正式程序未运行。源码、自动检查、隔离原生、打包、用户验收、发布分别记录。
 
@@ -34,7 +36,7 @@
 - 角色删除连同其故事、记录及附件一并回收；共享资产保留，见[删除原则](../principles/character-removal.md)。
 - 文件库回收区默认保留 30 天后尝试系统回收；失败继续保留，未勾选删除文件时长期保留。浏览器库没有桌面文件回收区。
 - 聊天筛选由当前库的 `libraryTags.chatVisible` 决定，任意标签可开关，显式全关保留；不硬编码整理状态，见[标签原则](../principles/library-tag-views.md)。
-- 本轮不改玩法、内嵌酒馆隔离、密钥存放、远程字体、Android、大组件结构，不适配云盘。
+- 本轮 Android 改动限于云酒馆伴侣窗缓存；不改玩法、内嵌酒馆隔离、密钥存放、远程字体、大组件结构，不适配云盘。
 - 私密正文只可由酒馆发给用户配置的模型；不得进入 Agent、截图、日志或其他服务。测试只用合成资料／固定响应。
 
 ## 未解决问题

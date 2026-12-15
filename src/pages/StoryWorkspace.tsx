@@ -65,6 +65,7 @@ import { LOADING_LABEL } from '@/lib/ui-copy';
 import { useViewport } from '@/hooks/use-viewport';
 import { getVaultEpoch } from '@/lib/vault/active';
 import { subscribeRecordChanges } from '@/lib/repo/changes';
+import { STE_LIBRARY_UPDATED_EVENT } from '@/lib/st-cloud/capsule-bridge';
 import { preloadRoleplayPage } from '@/components/roleplay/RoleplayWorkspace';
 import {
   buildPlayPath,
@@ -239,6 +240,43 @@ const StoryWorkspace = () => {
   }, []);
 
   useEffect(() => {
+    if (!id || isLiveInDetachedTavern) return;
+    let revision = 0;
+    const refresh = async (ticket: number) => {
+      const epoch = getVaultEpoch();
+      const saver = saverRef.current;
+      const current = () => revision === ticket && epoch === getVaultEpoch() && saverRef.current === saver;
+      try {
+        while (current()) {
+          await saver.flush();
+          if (!current()) return;
+          const displayed = storyRef.current;
+          const latest = await getArchiveStory(id);
+          if (!current() || !latest || displayed?.id !== id) return;
+          if (displayed !== storyRef.current || saver.isDirty()) continue;
+          storyRef.current = latest;
+          setStory(latest);
+          return;
+        }
+      } catch {
+        if (current()) toastRef.current({
+          title: tr("工作台没能刷新新楼层"),
+          description: tr("请检查文件库，保存手边的修改后重新打开这篇故事。"),
+          variant: 'destructive',
+        });
+      }
+    };
+    const onUpdate = (event: Event) => {
+      if ((event as CustomEvent<{ storyId?: string }>).detail?.storyId === id) void refresh(++revision);
+    };
+    window.addEventListener(STE_LIBRARY_UPDATED_EVENT, onUpdate);
+    return () => {
+      revision++;
+      window.removeEventListener(STE_LIBRARY_UPDATED_EVENT, onUpdate);
+    };
+  }, [id, isLiveInDetachedTavern]);
+
+  useEffect(() => {
     if (!isLiveInDetachedTavern || !id) return undefined;
     let alive = true;
     let syncSeq = 0;
@@ -388,11 +426,14 @@ const StoryWorkspace = () => {
 
   const line = story ? getBranchLine(story, branchId) : undefined;
 
-  const handleSessionChange = useCallback((next: ChatSession) => {
+  const handleSessionMutation = useCallback((edit: (current: ChatSession) => ChatSession) => {
     if (isLiveInDetachedTavern) return;
     mutateStory((cur) => {
+      const current = getBranchLine(cur, branchId)?.session;
+      if (!current) return cur;
+      const next = edit(current);
       let updated = updateBranchLine(cur, branchId, { session: next });
-      if (branchId === null && next.title && next.title !== cur.title) {
+      if (branchId === null && next.title && next.title !== current.title) {
         updated = { ...updated, title: next.title };
       }
       return updated;
@@ -822,7 +863,7 @@ const StoryWorkspace = () => {
                     markers={line.markers}
                     favorites={line.favorites}
                     settings={settings}
-                    onSessionChange={handleSessionChange}
+                    onSessionMutation={handleSessionMutation}
                     onMarkersChange={handleMarkersChange}
                     onFavoritesChange={handleFavoritesChange}
                     onSettingsChange={handleSettingsChange}
